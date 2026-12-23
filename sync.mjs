@@ -207,12 +207,12 @@ async function processRepo(r, target, latestTag, aid) {
   if (DRY) return;
 
   // worktree AI-Delivery đúng tag
-  const aidWt = path.join(workRoot, `AI-Delivery-${latestTag}`);
+  const aidWt = path.join(workRoot, `AI-Delivery-${target}-${aidSha.slice(0, 7)}`);
   if (!fs.existsSync(path.join(aidWt, 'bin', 'fan-ai.mjs'))) {
     fs.rmSync(aidWt, { recursive: true, force: true });
     git(aid, ['worktree', 'unlock', aidWt], { allowFail: true });
     git(aid, ['worktree', 'prune']);
-    git(aid, ['worktree', 'add', '--detach', aidWt, latestTag]);
+    git(aid, ['worktree', 'add', '--detach', aidWt, aidSha]);
   }
   // worktree dự án
   const wt = path.join(workRoot, `${r.name}-${target}`);
@@ -224,7 +224,7 @@ async function processRepo(r, target, latestTag, aid) {
   // nhờ Claude
   const prompt = fs.readFileSync(path.join(here, 'prompt.md'), 'utf8')
     .replaceAll('{{repo}}', r.name).replaceAll('{{current}}', current).replaceAll('{{target}}', target)
-    .replaceAll('{{branch}}', branch).replaceAll('{{base}}', base).replaceAll('{{aidDir}}', aidWt);
+    .replaceAll('{{sha}}', aidSha.slice(0, 7)).replaceAll('{{branch}}', branch).replaceAll('{{base}}', base).replaceAll('{{aidDir}}', aidWt);
   const d = new Date();
   const runLog = path.join(logDir, `${ymd(d).replaceAll('-', '')}-${pad(d.getHours())}${pad(d.getMinutes())}-${r.name}-${target}.txt`);
   const startedAt = new Date();
@@ -270,15 +270,25 @@ async function processRepo(r, target, latestTag, aid) {
   saveState();
 }
 
+let aidSha = null;
 try {
   const aidRepo = resolveRepo(cfg.aiDelivery);
   const aid = aidRepo.dir;
   if (aidRepo.branch) updateRepo(aidRepo);
   git(aid, ['fetch', '--tags', '--force', '--quiet', 'origin']);
-  const latestTag = git(aid, ['tag', '--list', 'v*']).split(/\r?\n/).map((s) => s.trim()).filter((t) => /^v\d+\.\d+\.\d+$/.test(t)).sort(cmp).pop();
-  if (!latestTag) throw new Error('Không tìm thấy tag vX.Y.Z nào trong AI-Delivery');
-  const target = latestTag.slice(1);
-  log(`AI-Delivery mới nhất: ${latestTag}`);
+  // "Mới nhất" = version trong package.json của nhánh gốc AI-Delivery (tag có thể chậm hơn main, vd main 0.84.0 nhưng tag mới chỉ tới v0.79.1)
+  const tags = git(aid, ['tag', '--list', 'v*']).split(/\r?\n/).map((t) => t.trim()).filter((t) => /^v\d+\.\d+\.\d+$/.test(t)).sort(cmp);
+  const tagTop = tags.at(-1) ?? null;
+  let target = null, aidRef = null;
+  if (aidRepo.branch) {
+    target = JSON.parse(git(aid, ['show', `origin/${aidRepo.branch}:package.json`])).version;
+    aidRef = git(aid, ['rev-parse', `origin/${aidRepo.branch}`]);
+  }
+  if (tagTop && (!target || cmp(tagTop, target) > 0)) { target = tagTop.slice(1); aidRef = git(aid, ['rev-parse', `${tagTop}^{commit}`]); }
+  if (!target) throw new Error('Không xác định được version AI-Delivery (thiếu branch trong config và không có tag vX.Y.Z)');
+  const latestTag = `v${target}@${aidRef.slice(0, 7)}`; // nhãn dùng cho log / tên thư mục / lịch sử
+  log(`AI-Delivery mới nhất: ${target} (origin/${aidRepo.branch ?? '?'} ${aidRef.slice(0, 7)}; tag cao nhất ${tagTop ?? 'không có'})`);
+  aidSha = aidRef;
 
   for (const item of cfg.repos) {
     const r = resolveRepo(item);

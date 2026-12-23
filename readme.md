@@ -1,6 +1,6 @@
 # auto-sync — tự nâng fan-ai (AI-Delivery) cho các repo
 
-Mỗi 15 phút job quét tag `vX.Y.Z` mới nhất của AI-Delivery. Repo nào đang cũ hơn thì nó:
+Mỗi 15 phút job quét version mới nhất của AI-Delivery (`package.json` trên nhánh gốc `main`, không dựa vào tag). Repo nào đang cũ hơn thì nó:
 pull code mới nhất → tạo git worktree riêng → nhờ Claude chạy `fan-ai sync` → commit nhánh `chore/fan-ai-X.Y.Z`
 → push → mở PR → bật auto-complete (tự merge khi qua policy) → ghi lịch sử vào Mongo.
 
