@@ -48,6 +48,7 @@ $stateFile = Join-Path $here 'state.json'
 
 function Mask($t) {
   if ($env:ADO_PAT) { $b = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(":$($env:ADO_PAT)")); $t = "$t".Replace($b, '***').Replace($env:ADO_PAT, '***') }
+  foreach ($v in 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY') { $x = [Environment]::GetEnvironmentVariable($v); if ($x) { $t = "$t".Replace($x, '***') } }
   "$t"
 }
 function Log($m) { $m = Mask $m; $l = "[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $m; Write-Host $l; Add-Content $logFile $l -Encoding utf8 }
