@@ -1,6 +1,6 @@
 # auto-sync — tự nâng fan-ai (AI-Delivery) cho các repo
 
-Mỗi 15 phút job quét version mới nhất của AI-Delivery (`package.json` trên nhánh gốc `main`, không dựa vào tag). Repo nào đang cũ hơn thì nó:
+Mỗi 15 phút job quét version mới nhất của AI-Delivery (`package.json` trên nhánh cấu hình trong `cfg_ai_delivery`, không dựa vào tag). Repo nào đang cũ hơn thì nó:
 pull code mới nhất → tạo git worktree riêng → nhờ Claude chạy `fan-ai sync` → commit nhánh `chore/fan-ai-X.Y.Z`
 → push → mở PR → bật auto-complete (tự merge khi qua policy) → ghi lịch sử vào Mongo.
 
@@ -34,8 +34,7 @@ cd ~/apps/ai-agent
 git clone https://github.com/fega-kt/auto-sync.git auto-sync
 cd auto-sync
 pnpm install
-cp .env.example .env     # rồi điền .env (mục 3)
-nano config.json         # kiểm tra link ADO và branch (mục 4)
+cp .env.example .env     # rồi điền .env (mục 3); dữ liệu config thêm vào Mongo ở mục 4
 ```
 
 ## 3. Điền `.env` (không commit file này)
@@ -55,36 +54,55 @@ Token và PAT bị che thành `***` trong log. Nên `chmod 600 .env` trên Linux
 **Linux server (không có giao diện):** lấy token bằng `claude setup-token` trên máy có trình duyệt, rồi dán vào `.env` trên server.
 Đây là cách duy nhất cho máy chủ không đăng nhập được Claude.
 
-## 4. Config (lưu trong Mongo, dự phòng `config.json`)
+## 4. Config (3 bảng trong Mongo)
 
-Job đọc config theo thứ tự: **Mongo** (collection `sync_config`, document `_id: "main"`) → nếu chưa có hoặc Mongo không tới được thì dùng **`config.json`**.
-Log mỗi lượt ghi nguồn đang dùng: `[config: mongo]` hoặc `[config: file]`; mỗi bản ghi lịch sử cũng có trường `configSource`.
+Config nằm hoàn toàn trong Mongo, database `auto_sync` (đổi bằng `AUTOSYNC_MONGO_DB`). Mỗi lượt quét job **đọc lại cả 3 bảng**, nên sửa dữ liệu thì tối đa 15 phút sau có hiệu lực, không cần deploy.
+Tên bảng cố định trong code; job tự tạo bảng nếu chưa có, **dữ liệu bạn tự thêm**.
 
-```json
-{
-  "aiDelivery": { "url": "…/_git/AI-Delivery", "branch": "main" },
-  "repos": [ { "url": "…/_git/phulong", "branch": "main", "enabled": true } ],
-  "pullRequest": { "enabled": true, "autoMerge": true, "mergeStrategy": "squash", "deleteSourceBranch": true },
-  "claude": { "model": "sonnet", "maxBudgetUsd": 5 }
-}
+**Quy ước chung cho cả 3 bảng:**
+- `_id` của mọi dòng là **UUID** (BSON UUID; NoSQLBooster hiển thị `UUID("...")`). `_id` kiểu khác (chuỗi, ObjectId) bị coi là sai schema.
+- **Mọi trường đều bắt buộc**, không có giá trị mặc định ngầm. Trường lạ (vd `note`) được bỏ qua.
+- Cả 3 bảng phải có dữ liệu. Thiếu bảng nào thì lượt chạy dừng và ghi `LỖI CHUNG`, không nâng gì.
+
+| Bảng | Số dòng | Schema | Trường |
+|---|---|---|---|
+| `cfg_ai_delivery` | đúng 1 dòng | [schemas/cfg_ai_delivery.schema.json](schemas/cfg_ai_delivery.schema.json) | `url`, `branch` |
+| `cfg_repos` | mỗi repo 1 dòng (ít nhất 1) | [schemas/cfg_repos.schema.json](schemas/cfg_repos.schema.json) | `url`, `branch`, `enabled` |
+| `cfg_pull_request` | đúng 1 dòng | [schemas/cfg_pull_request.schema.json](schemas/cfg_pull_request.schema.json) | `enabled`, `autoMerge`, `mergeStrategy`, `deleteSourceBranch` |
+
+Mở file schema để xem từng trường: kiểu, ý nghĩa, ví dụ. Job dùng chính các file này để kiểm tra dữ liệu mỗi lượt quét, nên tài liệu không bao giờ lệch với code.
+
+**Dữ liệu sai xử lý thế nào:**
+- Dòng sai trong `cfg_repos` (sai link, thiếu trường, `_id` không phải UUID): **bỏ qua repo đó**, ghi cảnh báo nêu rõ trường sai; các repo khác vẫn chạy. Hai dòng trùng `url` thì chỉ dùng dòng đầu.
+- Sai trong `cfg_ai_delivery` hoặc `cfg_pull_request`, bảng 1 dòng có nhiều hơn 1 dòng, hoặc không còn repo hợp lệ nào: lượt chạy **dừng**, vì đoán giá trị ở đây có thể mở PR sai.
+
+### Thêm dữ liệu (chạy trong NoSQLBooster, chọn database `auto_sync`)
+```js
+db.cfg_ai_delivery.insertOne({ _id: UUID(),
+  url: "https://ado.sharepoint.vn/Projects/AI-Delivery/_git/AI-Delivery", branch: "main" });
+
+db.cfg_repos.insertMany([
+  { _id: UUID(), url: "https://ado.sharepoint.vn/Projects/phulong/_git/phulong",     branch: "main",   enabled: true },
+  { _id: UUID(), url: "https://ado.sharepoint.vn/Projects/geleximco/_git/geleximco", branch: "main",   enabled: true },
+  { _id: UUID(), url: "https://ado.sharepoint.vn/Projects/RFA-V4/_git/RFA-V4",       branch: "master", enabled: true }
+]);
+
+db.cfg_pull_request.insertOne({ _id: UUID(),
+  enabled: true, autoMerge: true, mergeStrategy: "squash", deleteSourceBranch: true });
 ```
+Chạy lại các lệnh này sẽ tạo thêm dòng trùng; kiểm tra trước bằng `db.cfg_repos.find()`.
 
-- `branch` là nhánh gốc: nhánh nâng cấp tách từ đây và PR trỏ về đây. Thêm repo mới = thêm một phần tử vào `repos`.
-- `enabled: false` trên một repo = tạm tắt repo đó, không cần xoá.
-- `autoMerge: false` nếu chỉ muốn mở PR để người duyệt. Auto-complete **không bỏ qua policy**, nên PR vẫn phải đủ reviewer / build.
-- `pullRequest.enabled: false` để chỉ commit local, không push / PR.
-
-**Chuyển config lên Mongo (làm một lần):**
+Hoặc dùng script (an toàn khi chạy lại: không tạo dòng trùng, dòng đã có thì giữ nguyên, tự cấp UUID, kiểm tra schema trước khi ghi):
 ```bash
-node sync.mjs --seed-config            # nạp config.json vào Mongo; có sẵn rồi thì từ chối, thêm --force để ghi đè
-node sync.mjs --show-config            # xem config đang dùng và nguồn của nó
+node scripts/insert-config.mjs --dry-run   # chỉ in ra, không ghi
+node scripts/insert-config.mjs             # thêm dòng còn thiếu
+node scripts/insert-config.mjs --force     # ghi đè các dòng này bằng dữ liệu mẫu
+node sync.mjs --show-config                # kiểm tra job đọc được
 ```
-Sau đó sửa trực tiếp document `sync_config` / `_id: "main"` bằng NoSQLBooster hoặc Atlas; lượt chạy kế tiếp (tối đa 15 phút) dùng bản mới, không cần deploy.
-`config.json` vẫn giữ làm bản dự phòng và mẫu; **nó không tự đồng bộ với Mongo**, nên nếu bạn đã chuyển sang Mongo thì sửa ở Mongo.
-Muốn ép dùng file (debug): đặt `AUTOSYNC_CONFIG_SOURCE=file`. Tên collection đổi được bằng `AUTOSYNC_MONGO_CONFIG_COLLECTION`.
-Config hỏng (thiếu `aiDelivery.url` hoặc `repos`) thì lượt chạy dừng và ghi `LỖI CHUNG`.
 
-Mongo URI và token vẫn nằm trong `.env` (không đưa lên Mongo, vì cần có URI mới đọc được config).
+Ý nghĩa các trường `cfg_pull_request`: `autoMerge: true` bật auto-complete (ADO tự merge khi PR qua hết policy, không bỏ qua policy), `false` chỉ mở PR cho người duyệt; `enabled: false` chỉ commit local, không push; `mergeStrategy` là một trong `squash`, `noFastForward`, `rebase`, `rebaseMerge`.
+Model Claude và ngân sách là cố định trong code (`sonnet`, 5 USD mỗi repo). Mongo URI và token nằm trong `.env`, vì cần có URI mới đọc được config.
+Ai ghi được vào 3 bảng này thì điều khiển được job (thêm repo, đổi nhánh gốc, bật auto-merge), nên hãy giới hạn quyền ghi.
 
 ## 5. Chạy thử trước khi bật lịch
 
@@ -133,7 +151,7 @@ Lượt chạy chồng nhau tự bị bỏ qua (file `.lock`, quá 3 giờ thì 
 ## 8. Lỗi thường gặp
 
 - **`thiếu ADO_PAT … chưa push/PR`**: chưa điền PAT. Nhánh đã commit local; có PAT rồi thì lượt sau tự push và mở PR.
-- **`PUBLISH LỖI` 401 / 403**: PAT hết hạn hoặc thiếu scope. **404**: sai đường dẫn project / repo trong `config.json`.
+- **`PUBLISH LỖI` 401 / 403**: PAT hết hạn hoặc thiếu scope. **404**: sai đường dẫn project / repo trong bảng `cfg_repos`.
 - **Claude báo chưa đăng nhập**: chạy `claude` một lần để đăng nhập, hoặc điền `CLAUDE_CODE_OAUTH_TOKEN`.
 - **Cron chạy nhưng không thấy gì / `node: command not found`**: chạy lại `./install-cron.sh` từ shell dùng được `node`, `claude`; xem `logs/cron.log`.
 - **`git clone` / `fetch` lỗi**: PAT sai hoặc thiếu quyền đọc repo đó.

@@ -1,0 +1,34 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "cfg_ai_delivery",
+  "title": "cfg_ai_delivery",
+  "description": "Repo nguồn AI-Delivery (nơi lấy version fan-ai mới nhất). Bảng có ĐÚNG 1 dòng.",
+  "type": "object",
+  "required": [
+    "_id",
+    "url",
+    "branch"
+  ],
+  "properties": {
+    "_id": {
+      "description": "Khoá của dòng: BSON UUID (Binary subtype 4), bắt buộc. Trong NoSQLBooster hiển thị dạng UUID(\"...\")."
+    },
+    "url": {
+      "type": "string",
+      "pattern": "^https?://.+/_git/[^/]+/?$",
+      "description": "Link repo ADO, dạng https://<host>/<collection>/<project>/_git/<repo>.",
+      "examples": [
+        "https://ado.sharepoint.vn/Projects/AI-Delivery/_git/AI-Delivery"
+      ]
+    },
+    "branch": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Nhánh lấy version: job đọc package.json trên origin/<branch>.",
+      "examples": [
+        "main"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "cfg_pull_request",
+  "title": "cfg_pull_request",
+  "description": "Cách mở PR sau khi nâng. Bảng có ĐÚNG 1 dòng.",
+  "type": "object",
+  "required": [
+    "_id",
+    "enabled",
+    "autoMerge",
+    "mergeStrategy",
+    "deleteSourceBranch"
+  ],
+  "properties": {
+    "_id": {
+      "description": "Khoá của dòng: BSON UUID (Binary subtype 4), bắt buộc. Trong NoSQLBooster hiển thị dạng UUID(\"...\")."
+    },
+    "enabled": {
+      "type": "boolean",
+      "description": "true = push và mở PR; false = chỉ commit local."
+    },
+    "autoMerge": {
+      "type": "boolean",
+      "description": "true = bật auto-complete: ADO tự merge khi PR qua hết policy (reviewer, build), không bỏ qua policy. false = chỉ mở PR cho người duyệt."
+    },
+    "mergeStrategy": {
+      "type": "string",
+      "enum": [
+        "squash",
+        "noFastForward",
+        "rebase",
+        "rebaseMerge"
+      ],
+      "description": "Kiểu merge của ADO."
+    },
+    "deleteSourceBranch": {
+      "type": "boolean",
+      "description": "true = xoá nhánh chore/fan-ai-X.Y.Z sau khi merge."
+    }
+  },
+  "additionalProperties": true
+}

@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import Ajv from 'ajv';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(here); // mỗi repo nằm ở <root>/<tên repo>
@@ -21,7 +22,7 @@ const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 
 // ---------- cấu hình ----------
 if (fs.existsSync(path.join(here, '.env'))) process.loadEnvFile(path.join(here, '.env')); // biến có sẵn được ưu tiên
-let cfg, prCfg, claudeCfg, configSource = 'file'; // gán trong applyConfig(): đọc từ Mongo, dự phòng config.json
+let cfg, prCfg, claudeCfg; // gán trong applyConfig(): đọc từ 3 bảng cfg_* trong Mongo
 const workRoot = path.join(here, '.work');
 const logDir = path.join(here, 'logs');
 const stateFile = path.join(here, 'state.json');
@@ -60,8 +61,7 @@ const ver = (s) => s.replace(/^v/, '').split('.').map(Number);
 const cmp = (a, b) => { const x = ver(a), y = ver(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
 
 function resolveRepo(item) {
-  const url = typeof item === 'string' ? item : item.url;
-  const branch = typeof item === 'string' ? null : item.branch ?? null;
+  const { url, branch } = item;
   const name = url.replace(/\/+$/, '').split('/').pop();
   const dir = path.join(root, name);
   if (!fs.existsSync(path.join(dir, '.git'))) { log(`Chưa có ${dir} -> git clone`); git(null, ['clone', '--quiet', url, dir]); }
@@ -146,7 +146,7 @@ async function getCol() {
 }
 async function writeHistory(rec) {
   const now = new Date().toISOString();
-  rec = { runId, host: os.hostname(), configSource, startedAt: now, finishedAt: now, ...rec };
+  rec = { runId, host: os.hostname(), startedAt: now, finishedAt: now, ...rec };
   fs.appendFileSync(path.join(here, 'history.jsonl'), JSON.stringify(rec) + '\n'); // luôn có bản local
   const col = await getCol();
   if (!col) return;
@@ -172,38 +172,59 @@ async function importHistory(file) {
 }
 if (args.includes('--import-history')) await importHistory(args[args.indexOf('--import-history') + 1]);
 
-// ---------- config: Mongo (collection sync_config, _id "main"), dự phòng config.json ----------
-const readFileConfig = () => JSON.parse(fs.readFileSync(path.join(here, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
-const cfgCollection = async () => (await getDb())?.collection(process.env.AUTOSYNC_MONGO_CONFIG_COLLECTION || 'sync_config');
+// ---------- config: 3 bảng trong Mongo (tên cố định), đọc lại mỗi lượt quét ----------
+// Schema từng bảng: thư mục schemas/<tên bảng>.schema.json (JSON Schema; nguồn duy nhất cho kiểu, bắt buộc, mặc định). Trường lạ được bỏ qua.
+const CFG = { aiDelivery: 'cfg_ai_delivery', repos: 'cfg_repos', pullRequest: 'cfg_pull_request' };
+const ajv = new Ajv({ allErrors: true, strict: false });
+const validators = Object.fromEntries(Object.values(CFG).map((name) => [name, ajv.compile(JSON.parse(fs.readFileSync(path.join(here, 'schemas', `${name}.schema.json`), 'utf8')))]));
+const isUuid = (id) => id?._bsontype === 'Binary' && id.sub_type === 4; // BSON UUID
+function schemaErrors(table, doc) { // trả về chuỗi lỗi, hoặc null nếu hợp lệ; _id bắt buộc là UUID
+  const v = validators[table];
+  const errs = v(doc) ? [] : v.errors.map((e) => `${e.instancePath ? e.instancePath.slice(1) : 'dòng'} ${e.message}`);
+  if (!isUuid(doc._id)) errs.push('_id phải là UUID');
+  return errs.length ? errs.join('; ') : null;
+}
+const stripMeta = ({ _id, updatedAt, ...rest }) => rest;
 async function applyConfig() {
-  let raw = null;
-  if (process.env.AUTOSYNC_CONFIG_SOURCE !== 'file') {
-    try {
-      const col = await cfgCollection();
-      const doc = col ? await col.findOne({ _id: 'main' }) : null;
-      if (doc) { const { _id, updatedAt, ...rest } = doc; raw = rest; configSource = 'mongo'; }
-      else if (col) log('config: chưa có trong Mongo (chạy `node sync.mjs --seed-config`) -> dùng config.json');
-    } catch (e) { log(`config: không đọc được từ Mongo (${mask(e.message)}) -> dùng config.json`); }
+  const db = await getDb();
+  if (!db) throw new Error('config: không kết nối được Mongo (kiểm tra AUTOSYNC_MONGO_URI trong .env) -> không chạy');
+  const have = new Set((await db.listCollections({}, { nameOnly: true }).toArray()).map((c) => c.name));
+  for (const name of Object.values(CFG)) if (!have.has(name)) { await db.createCollection(name); log(`config: đã tạo bảng ${name} (trống, cần bạn thêm dữ liệu)`); }
+  // Bảng 1 dòng: phải có ĐÚNG 1 dòng
+  const one = async (name) => {
+    const rows = await db.collection(name).find({}).limit(2).toArray();
+    if (rows.length > 1) throw new Error(`config: bảng ${name} phải có đúng 1 dòng (đang có nhiều hơn)`);
+    return rows[0] ?? null;
+  };
+  const [ai, repos, pr] = await Promise.all([
+    one(CFG.aiDelivery),
+    db.collection(CFG.repos).find({}).sort({ url: 1 }).toArray(),
+    one(CFG.pullRequest),
+  ]);
+  const missing = [!ai && CFG.aiDelivery, !repos.length && CFG.repos, !pr && CFG.pullRequest].filter(Boolean);
+  if (missing.length) throw new Error(`config: bảng chưa có dữ liệu: ${missing.join(', ')} -> hãy thêm dữ liệu (xem readme mục 4)`);
+  for (const [name, doc] of [[CFG.aiDelivery, ai], [CFG.pullRequest, pr]]) {
+    const err = schemaErrors(name, doc);
+    if (err) throw new Error(`config: ${name} sai schema: ${err} (xem schemas/${name}.schema.json)`);
   }
-  cfg = raw ?? readFileConfig();
-  if (!raw) configSource = 'file';
-  if (!cfg.aiDelivery?.url || !Array.isArray(cfg.repos)) throw new Error(`config (${configSource}) thiếu aiDelivery.url hoặc repos[]`);
-  cfg.repos = cfg.repos.filter((r) => (typeof r === 'string' ? true : r.enabled !== false)); // enabled:false = tạm tắt repo
-  prCfg = { enabled: true, autoMerge: true, mergeStrategy: 'squash', deleteSourceBranch: true, ...cfg.pullRequest };
-  claudeCfg = { model: 'sonnet', maxBudgetUsd: 5, ...cfg.claude };
+  const goodRepos = repos.filter((r) => {
+    const err = schemaErrors(CFG.repos, r);
+    if (err) log(`config: ${CFG.repos}/${r._id} sai schema -> bỏ qua repo này: ${err}`);
+    return !err;
+  });
+  const seenUrls = new Set(); // trùng url (vd thêm hai lần với _id khác nhau) thì chỉ dùng dòng đầu
+  for (let i = goodRepos.length - 1; i >= 0; i--) {
+    const u = goodRepos[i].url.replace(/\/+$/, '').toLowerCase();
+    if (seenUrls.has(u)) { log(`config: ${CFG.repos}/${goodRepos[i]._id} trùng url với dòng khác -> bỏ qua dòng này`); goodRepos.splice(i, 1); } else seenUrls.add(u);
+  }
+  if (!goodRepos.length) throw new Error(`config: ${CFG.repos} không có dòng nào hợp lệ (xem schemas/${CFG.repos}.schema.json)`);
+  cfg = { aiDelivery: stripMeta(ai), repos: goodRepos.map(stripMeta).filter((r) => r.enabled) }; // enabled:false = tạm tắt repo
+  prCfg = stripMeta(pr);
+  claudeCfg = { model: 'sonnet', maxBudgetUsd: 5 };
 }
-// node sync.mjs --seed-config [--force]: đưa config.json vào Mongo (không ghi đè bản đã có nếu thiếu --force)
-// node sync.mjs --show-config: in config đang dùng và nguồn của nó
-if (args.includes('--seed-config')) {
-  const col = await cfgCollection();
-  if (!col) { console.error('Không kết nối được Mongo (kiểm tra AUTOSYNC_MONGO_URI trong .env)'); process.exit(1); }
-  if ((await col.findOne({ _id: 'main' })) && !args.includes('--force')) { console.error('Mongo đã có config. Thêm --force để ghi đè bằng config.json.'); await closeHistory(); process.exit(1); }
-  await col.replaceOne({ _id: 'main' }, { ...readFileConfig(), updatedAt: new Date() }, { upsert: true });
-  console.log('Đã nạp config.json vào Mongo (collection ' + col.collectionName + ', _id "main").');
-  await closeHistory(); process.exit(0);
-}
-await applyConfig();
-if (args.includes('--show-config')) { console.log(`Nguồn config: ${configSource}\n` + JSON.stringify(cfg, null, 2)); await closeHistory(); process.exit(0); }
+// node sync.mjs --show-config: in config đang đọc được từ Mongo
+try { await applyConfig(); } catch (e) { log(`LỖI CHUNG: ${e.message}`); await closeHistory(); process.exit(1); }
+if (args.includes('--show-config')) { console.log(JSON.stringify({ ...cfg, pullRequest: prCfg }, null, 2)); await closeHistory(); process.exit(0); }
 
 // ---------- state + khóa ----------
 const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8').replace(/^\uFEFF/, '')) : {};
@@ -314,26 +335,17 @@ let aidSha = null;
 try {
   const aidRepo = resolveRepo(cfg.aiDelivery);
   const aid = aidRepo.dir;
-  if (aidRepo.branch) updateRepo(aidRepo);
-  git(aid, ['fetch', '--tags', '--force', '--quiet', 'origin']);
-  // "Mới nhất" = version trong package.json của nhánh gốc AI-Delivery (tag có thể chậm hơn main, vd main 0.84.0 nhưng tag mới chỉ tới v0.79.1)
-  const tags = git(aid, ['tag', '--list', 'v*']).split(/\r?\n/).map((t) => t.trim()).filter((t) => /^v\d+\.\d+\.\d+$/.test(t)).sort(cmp);
-  const tagTop = tags.at(-1) ?? null;
-  let target = null, aidRef = null;
-  if (aidRepo.branch) {
-    target = JSON.parse(git(aid, ['show', `origin/${aidRepo.branch}:package.json`])).version;
-    aidRef = git(aid, ['rev-parse', `origin/${aidRepo.branch}`]);
-  }
-  if (tagTop && (!target || cmp(tagTop, target) > 0)) { target = tagTop.slice(1); aidRef = git(aid, ['rev-parse', `${tagTop}^{commit}`]); }
-  if (!target) throw new Error('Không xác định được version AI-Delivery (thiếu branch trong config và không có tag vX.Y.Z)');
-  const latestTag = `v${target}@${aidRef.slice(0, 7)}`; // nhãn dùng cho log / tên thư mục / lịch sử
-  log(`AI-Delivery mới nhất: ${target} [config: ${configSource}] (origin/${aidRepo.branch ?? '?'} ${aidRef.slice(0, 7)}; tag cao nhất ${tagTop ?? 'không có'})`);
+  updateRepo(aidRepo);
+  // "Mới nhất" = version trong package.json trên nhánh cấu hình của AI-Delivery (không dựa vào tag: tag có thể chậm hơn nhánh chính)
+  const target = JSON.parse(git(aid, ['show', `origin/${aidRepo.branch}:package.json`])).version;
+  const aidRef = git(aid, ['rev-parse', `origin/${aidRepo.branch}`]);
+  const latestTag = `v${target}@${aidRef.slice(0, 7)}`; // nhãn dùng cho log / lịch sử
+  log(`AI-Delivery mới nhất: ${target} (origin/${aidRepo.branch} ${aidRef.slice(0, 7)})`);
   aidSha = aidRef;
 
   for (const item of cfg.repos) {
     const r = resolveRepo(item);
     if (ONLY && r.name !== ONLY) continue;
-    if (!r.branch) { log(`${r.name}: config thiếu branch`); continue; }
     try { await processRepo(r, target, latestTag, aid); } catch (e) { log(`${r.name}: LỖI ${e.message}`); if (!DRY) await writeHistory({ kind: 'check', status: 'ERROR', repo: r.name, url: r.url, baseBranch: r.branch, toVersion: target, aiDeliveryTag: latestTag, note: mask(e.message) }); }
   }
 } catch (e) { log(`LỖI CHUNG: ${e.message}`); process.exitCode = 1; if (!DRY) await writeHistory({ kind: 'check', status: 'ERROR', repo: 'AI-Delivery', note: mask(e.message) }); }

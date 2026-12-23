@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "cfg_repos",
+  "title": "cfg_repos",
+  "description": "Các repo cần nâng fan-ai. MỖI REPO MỘT DÒNG; cần ít nhất 1 dòng. Dòng sai schema bị bỏ qua và ghi cảnh báo, không chặn các repo khác. Hai dòng trùng url thì chỉ dùng dòng đầu.",
+  "type": "object",
+  "required": [
+    "_id",
+    "url",
+    "branch",
+    "enabled"
+  ],
+  "properties": {
+    "_id": {
+      "description": "Khoá của dòng: BSON UUID (Binary subtype 4), bắt buộc. Trong NoSQLBooster hiển thị dạng UUID(\"...\")."
+    },
+    "url": {
+      "type": "string",
+      "pattern": "^https?://.+/_git/[^/]+/?$",
+      "description": "Link repo ADO. Thư mục trên máy là tên cuối của link, nằm cạnh auto-sync (chưa có thì tự clone).",
+      "examples": [
+        "https://ado.sharepoint.vn/Projects/phulong/_git/phulong"
+      ]
+    },
+    "branch": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Nhánh gốc: nhánh nâng cấp tách từ đây và PR trỏ về đây.",
+      "examples": [
+        "main",
+        "master"
+      ]
+    },
+    "enabled": {
+      "type": "boolean",
+      "description": "true = nâng repo này; false = tạm tắt, không cần xoá dòng."
+    }
+  },
+  "additionalProperties": true
+}
