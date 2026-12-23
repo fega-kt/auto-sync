@@ -1,6 +1,6 @@
 # auto-sync — tự nâng fan-ai (AI-Delivery) cho các repo
 
-Mỗi 1 giờ job quét tag `vX.Y.Z` mới nhất của AI-Delivery. Repo nào đang cũ hơn thì nó:
+Mỗi 15 phút job quét tag `vX.Y.Z` mới nhất của AI-Delivery. Repo nào đang cũ hơn thì nó:
 pull code mới nhất → tạo git worktree riêng → nhờ Claude chạy `fan-ai sync` → commit nhánh `chore/fan-ai-X.Y.Z`
 → push → mở PR → bật auto-complete (tự merge khi qua policy) → ghi lịch sử vào Mongo.
 
@@ -84,7 +84,7 @@ Chạy thật xong thì mở PR vừa tạo trên ADO xem có đúng không **tr
 
 **Linux / macOS (cron):**
 ```bash
-./install-cron.sh                 # chạy phút 7 mỗi giờ; chạy lại để cập nhật
+./install-cron.sh                 # chạy mỗi 15 phút; chạy lại để cập nhật
 crontab -l | grep auto-sync-job   # kiểm tra
 tail -f logs/cron.log
 ```
@@ -96,7 +96,7 @@ Chạy `install-cron.sh` **từ shell đã dùng được `node` và `claude`**.
 .\install-task.ps1
 Get-ScheduledTask 'AI-Delivery auto-sync' | Get-ScheduledTaskInfo   # LastTaskResult 0 = ok
 ```
-Task chạy bằng user đang đăng nhập. Gỡ: `Unregister-ScheduledTask -TaskName 'AI-Delivery auto-sync' -Confirm:$false`.
+Task chạy mỗi 15 phút bằng user đang đăng nhập. Gỡ: `Unregister-ScheduledTask -TaskName 'AI-Delivery auto-sync' -Confirm:$false`.
 
 Lượt chạy chồng nhau tự bị bỏ qua (file `.lock`, quá 3 giờ thì coi là treo).
 
