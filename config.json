@@ -1,0 +1,9 @@
+{
+  "aiDelivery": { "url": "https://ado.sharepoint.vn/Projects/AI-Delivery/_git/AI-Delivery", "branch": "main" },
+  "repos": [
+    { "url": "https://ado.sharepoint.vn/Projects/phulong/_git/phulong",     "branch": "main" },
+    { "url": "https://ado.sharepoint.vn/Projects/geleximco/_git/geleximco", "branch": "main" },
+    { "url": "https://ado.sharepoint.vn/Projects/RFA-V4/_git/RFA-V4",       "branch": "master" }
+  ],
+  "pullRequest": { "enabled": true, "autoMerge": true, "mergeStrategy": "squash", "deleteSourceBranch": true }
+}

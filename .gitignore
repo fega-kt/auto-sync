@@ -1,0 +1,7 @@
+.work/
+logs/
+state.json
+.lock
+node_modules/
+history.jsonl
+.env

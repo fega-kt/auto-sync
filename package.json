@@ -1,0 +1,1 @@
+{"name":"auto-sync","private":true,"type":"module","dependencies":{"mongodb":"^8.0.0"},"packageManager":"pnpm@12.16.1","engines":{"node":">=22","pnpm":"12.16.1"}}
