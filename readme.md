@@ -105,7 +105,9 @@ Lượt chạy chồng nhau tự bị bỏ qua (file `.lock`, quá 3 giờ thì 
 | Muốn | Làm |
 |---|---|
 | Xem job đã làm gì | `logs/<ngày>.log`; chi tiết Claude từng repo ở `logs/<ngày>-<giờ>-<repo>-<ver>.txt` |
-| Xem lịch sử | collection `auto_sync.sync_history`, hoặc `history.jsonl` |
+| Xem lịch sử | collection `auto_sync.sync_history`, hoặc `history.jsonl`. **Mỗi lượt quét ghi một bản ghi cho mỗi repo** (trừ `--dry-run`); các bản ghi cùng một lượt chung `runId` |
+| Ý nghĩa `status` | `UP_TO_DATE` đã mới nhất · `OK` / `FAILED` / `NEEDS_HUMAN` vừa nâng (`kind: "sync"`) · `PUBLISHED` đẩy nhánh cũ lên + mở PR · `WAITING_MERGE` có nhánh, chờ merge · `SKIPPED_NEEDS_HUMAN` / `SKIPPED_RETRY_LIMIT` · `ERROR` lỗi lượt quét |
+| Nạp lịch sử từ máy khác | chép `history.jsonl` sang, chạy `node sync.mjs --import-history <file>`; bản đã có thì bỏ qua |
 | Repo bị `NEEDS_HUMAN` / `FAILED` | đọc `state.json` và log; worktree giữ ở `.work/<repo>-<ver>`. Xử lý xong thì xoá khoá `<repo>@<ver>` trong `state.json` (và xoá nhánh `chore/fan-ai-<ver>` + worktree nếu muốn làm lại từ đầu). Mỗi repo, mỗi version thử tối đa 3 lần |
 | Job không đụng việc đang làm dở | luôn làm trong `.work/`; chỉ `pull --ff-only` vào thư mục chính khi đang đúng nhánh và cây sạch |
 | Hook dự án sửa file sau commit (vd `docs/ai/brief.md`) | job khôi phục file đó và bắt buộc `fan-ai check` thoát 0 mới coi là thành công |
