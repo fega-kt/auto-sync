@@ -60,3 +60,16 @@ test('log: vnParts luôn là giờ Việt Nam', async () => {
   assert.deepEqual(vnParts(new Date('2026-12-23T07:03:18Z')), { ymd: '2026-12-23', hm: '14:03', hms: '14:03:18' }); // server UTC 07:03 -> 14:03 VN
   assert.equal(vnParts(new Date('2026-12-23T20:00:00Z')).ymd, '2026-12-24'); // qua nửa đêm: sang ngày mới theo giờ VN
 });
+
+test('parseAdoUrl: dạng đầy đủ, dạng ngắn, tên có khoảng trắng', async () => {
+  const { parseAdoUrl } = await import('../lib/ado-url.mjs');
+  const a = parseAdoUrl('https://ado.example/Projects/phulong/_git/phulong');
+  assert.deepEqual([a.coll, a.project, a.repo], ['https://ado.example/Projects', 'phulong', 'phulong']);
+  const b = parseAdoUrl('https://ado.example/Projects/_git/AMVN-RFA'); // dạng ngắn
+  assert.deepEqual([b.coll, b.project, b.repo], ['https://ado.example/Projects', 'AMVN-RFA', 'AMVN-RFA']);
+  const c = parseAdoUrl('https://ado.example/Projects/_git/TNT%20-%20TVTL/');
+  assert.deepEqual([c.coll, c.project, c.repo, c.name, c.slug], ['https://ado.example/Projects', 'TNT - TVTL', 'TNT - TVTL', 'TNT - TVTL', 'TNT_-_TVTL']);
+  assert.equal(c.api, 'https://ado.example/Projects/TNT%20-%20TVTL/_apis/git/repositories/TNT%20-%20TVTL');
+  assert.equal(c.web, 'https://ado.example/Projects/TNT%20-%20TVTL/_git/TNT%20-%20TVTL');
+  assert.throws(() => parseAdoUrl('https://ado.example/khong-phai-repo'), /không tách được/);
+});

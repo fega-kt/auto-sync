@@ -16,6 +16,7 @@ import Ajv from 'ajv';
 import { parseClaudeResult } from './lib/claude-result.mjs';
 import { formatShortstat, renderPrDescription } from './lib/pr-description.mjs';
 import { vnParts } from './lib/time.mjs';
+import { parseAdoUrl } from './lib/ado-url.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(here); // mỗi repo nằm ở <root>/<tên repo>
@@ -64,10 +65,10 @@ const cmp = (a, b) => { const x = ver(a), y = ver(b); for (let i = 0; i < 3; i++
 
 function resolveRepo(item) {
   const { url, branch } = item;
-  const name = url.replace(/\/+$/, '').split('/').pop();
-  const dir = path.join(root, name);
+  const a = parseAdoUrl(url);
+  const dir = path.join(root, a.name);
   if (!fs.existsSync(path.join(dir, '.git'))) { log(`Chưa có ${dir} -> git clone`); git(null, ['clone', '--quiet', url, dir]); }
-  return { name, dir, url, branch };
+  return { name: a.name, slug: a.slug, dir, url, branch, ado: a };
 }
 
 // Luôn fetch; chỉ fast-forward checkout hiện tại khi đang đúng nhánh cấu hình và cây sạch
@@ -93,10 +94,7 @@ async function publishBranch(r, branch, base, title, desc) {
   if (!prCfg.enabled) return res;
   if (!process.env.ADO_PAT) { res.error = 'thiếu ADO_PAT trong .env -> chưa push/PR'; log(`${r.name}: ${res.error}`); return res; }
   try {
-    const m = r.url.match(/^(https?:\/\/.+?)\/([^/]+)\/_git\/([^/]+?)\/?$/);
-    if (!m) throw new Error(`không tách được collection/project/repo từ ${r.url}`);
-    const [, coll, proj, repo] = m;
-    const api = `${coll}/${proj}/_apis/git/repositories/${repo}`;
+    const { api, web } = r.ado;
     git(r.dir, ['push', 'origin', `${branch}:${branch}`]);
     res.pushed = true; log(`${r.name}: đã push ${branch}`);
     const q = `${api}/pullrequests?searchCriteria.sourceRefName=refs/heads/${branch}&searchCriteria.targetRefName=refs/heads/${base}&searchCriteria.status=active&api-version=5.0`;
@@ -105,9 +103,9 @@ async function publishBranch(r, branch, base, title, desc) {
       pr = await ado(`${api}/pullrequests?api-version=5.0`, 'POST', { sourceRefName: `refs/heads/${branch}`, targetRefName: `refs/heads/${base}`, title, description: desc });
       log(`${r.name}: đã mở PR #${pr.pullRequestId}`);
     } else log(`${r.name}: PR #${pr.pullRequestId} đã có`);
-    res.prId = pr.pullRequestId; res.prUrl = `${coll}/${proj}/_git/${repo}/pullrequest/${pr.pullRequestId}`;
+    res.prId = pr.pullRequestId; res.prUrl = `${web}/pullrequest/${pr.pullRequestId}`;
     if (prCfg.autoMerge) {
-      const me = (await ado(`${coll}/_apis/connectionData?api-version=5.0-preview`, 'GET')).authenticatedUser.id;
+      const me = (await ado(`${r.ado.coll}/_apis/connectionData?api-version=5.0-preview`, 'GET')).authenticatedUser.id;
       await ado(`${api}/pullrequests/${pr.pullRequestId}?api-version=5.0`, 'PATCH', {
         autoCompleteSetBy: { id: me },
         completionOptions: { mergeStrategy: prCfg.mergeStrategy, deleteSourceBranch: !!prCfg.deleteSourceBranch, mergeCommitMessage: title, bypassPolicy: false },
@@ -279,7 +277,7 @@ async function processRepo(r, target, latestTag, aid) {
     git(aid, ['worktree', 'add', '--detach', aidWt, aidSha]);
   }
   // worktree dự án
-  const wt = path.join(workRoot, `${r.name}-${target}`);
+  const wt = path.join(workRoot, `${r.slug}-${target}`);
   if (fs.existsSync(wt)) git(r.dir, ['worktree', 'remove', '--force', wt], { allowFail: true });
   fs.rmSync(wt, { recursive: true, force: true });
   git(r.dir, ['worktree', 'prune']);
@@ -290,7 +288,7 @@ async function processRepo(r, target, latestTag, aid) {
     .replaceAll('{{repo}}', r.name).replaceAll('{{current}}', current).replaceAll('{{target}}', target)
     .replaceAll('{{resultSchema}}', JSON.stringify(JSON.parse(fs.readFileSync(path.join(here, 'schemas', 'claude_result.schema.json'), 'utf8')), null, 2)).replaceAll('{{sha}}', aidSha.slice(0, 7)).replaceAll('{{branch}}', branch).replaceAll('{{base}}', base).replaceAll('{{aidDir}}', aidWt);
   const d = new Date();
-  const runLog = path.join(logDir, `${ymd(d).replaceAll('-', '')}-${vnParts(d).hm.replace(':', '')}-${r.name}-${target}.txt`);
+  const runLog = path.join(logDir, `${ymd(d).replaceAll('-', '')}-${vnParts(d).hm.replace(':', '')}-${r.slug}-${target}.txt`);
   const startedAt = new Date();
   const tools = 'Read,Edit,Write,Glob,Grep,Bash(node:*),Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(ls:*),Bash(cat:*)';
   const c = spawnSync('claude', ['-p', '--model', claudeCfg.model, '--max-budget-usd', String(claudeCfg.maxBudgetUsd),
