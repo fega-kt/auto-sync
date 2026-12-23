@@ -5,7 +5,7 @@ Bản AI-Delivery version {{target}} (commit {{sha}} trên nhánh gốc) đã đ
 
 Các bước:
 1. Đọc `{{aidDir}}/CHANGELOG.md` từ mục {{current}} (không gồm) đến {{target}}. Ghi lại mọi dòng "Dự án:" yêu cầu hành động (khóa cấu hình mới bắt buộc, file phải sửa tay, việc phải làm sau sync).
-2. Chạy `node {{aidDir}}/bin/fan-ai.mjs sync --dry-run`, xem sẽ ghi gì. Cảnh báo/lỗi cấu hình thì đọc và xử lý đúng theo `{{aidDir}}/docs\adoption.md`.
+2. Chạy `node {{aidDir}}/bin/fan-ai.mjs sync --dry-run`, xem sẽ ghi gì. Cảnh báo/lỗi cấu hình thì đọc và xử lý đúng theo `{{aidDir}}/docs/adoption.md`.
 3. Chạy `node {{aidDir}}/bin/fan-ai.mjs sync` (không dùng `--force` trừ khi dry-run báo file trùng tên mà diff cho thấy chỉ là tài sản do fan-ai quản lý).
 4. Chạy `node {{aidDir}}/bin/fan-ai.mjs check` — phải thoát 0. Nếu CHANGELOG yêu cầu việc sau sync (vd `deps --audit`) mà chạy được an toàn, không cần mạng/PAT, thì chạy.
 5. Kiểm tra `.fan-ai/manifest.json` có `"version": "{{target}}"`.
