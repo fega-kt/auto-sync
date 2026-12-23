@@ -18,15 +18,20 @@ Chỉ chạy trên **một máy**: hai máy cùng chạy sẽ nâng trùng và �
 | PAT của ADO | để fetch / push / mở PR (xem mục 3). Máy Linux không cần credential manager |
 | Mongo (tuỳ chọn) | ghi lịch sử; không có thì chỉ ghi `history.jsonl` |
 
-Các repo (phulong, geleximco, RFA-V4, AI-Delivery) nằm cạnh thư mục `auto-sync`, tức `<thư mục cha>/<tên repo>`; thiếu thì job tự `git clone`.
+Các repo (phulong, geleximco, RFA-V4, AI-Delivery) nằm **cạnh** thư mục `auto-sync`, tức `<thư mục cha>/<tên repo>`; thiếu thì job tự `git clone`.
+Thư mục cha đặt ở đâu cũng được (không bắt buộc `/opt`), miễn là user chạy job có quyền ghi. Script lấy vị trí của `sync.mjs` làm gốc, không có đường dẫn cố định nào.
 
-## 2. Cài đặt
+```
+~/apps/ai-agent/            <- thư mục cha (ví dụ; Windows: D:\AI-Agent)
+├── auto-sync/              <- clone repo này vào đây
+├── AI-Delivery/  phulong/  geleximco/  RFA-V4/    <- job tự clone ở lượt chạy đầu
+```
 
-Chọn thư mục cha trước, ví dụ `/opt/ai-agent` (Windows: `D:\AI-Agent`):
+Repo đã có sẵn ở chỗ khác thì chép hoặc tạo symlink vào thư mục cha với đúng tên repo.
 
 ```bash
-cd /opt/ai-agent
-git clone <link repo auto-sync> auto-sync
+cd ~/apps/ai-agent
+git clone https://github.com/fega-kt/auto-sync.git auto-sync
 cd auto-sync
 pnpm install
 cp .env.example .env     # rồi điền .env (mục 3)
