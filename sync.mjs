@@ -1,0 +1,256 @@
+#!/usr/bin/env node
+// Quét version AI-Delivery mới nhất; repo nào cũ hơn thì nhờ Claude (prompt.md) nâng lên.
+// Mỗi repo làm trong git worktree riêng -> không đụng thay đổi đang làm dở của người dùng.
+// Kết quả: nhánh chore/fan-ai-<ver> đã commit, push, mở PR, bật auto-complete (nếu có ADO_PAT), ghi lịch sử (Mongo + history.jsonl).
+// Chạy được trên Windows và Linux/macOS.
+//
+//   node sync.mjs                 # chạy thật
+//   node sync.mjs --dry-run       # chỉ báo repo nào cần nâng
+//   node sync.mjs --only geleximco
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.dirname(here); // mỗi repo nằm ở <root>/<tên repo>
+const args = process.argv.slice(2);
+const DRY = args.includes('--dry-run');
+const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
+
+// ---------- cấu hình ----------
+if (fs.existsSync(path.join(here, '.env'))) process.loadEnvFile(path.join(here, '.env')); // biến có sẵn được ưu tiên
+const cfg = JSON.parse(fs.readFileSync(path.join(here, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
+const prCfg = { enabled: true, autoMerge: true, mergeStrategy: 'squash', deleteSourceBranch: true, ...cfg.pullRequest };
+const claudeCfg = { model: 'sonnet', maxBudgetUsd: 5, ...cfg.claude };
+const workRoot = path.join(here, '.work');
+const logDir = path.join(here, 'logs');
+const stateFile = path.join(here, 'state.json');
+fs.mkdirSync(logDir, { recursive: true });
+
+// ---------- log (che token) ----------
+const secrets = () => ['ADO_PAT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'].map((k) => process.env[k]).filter(Boolean);
+const adoAuth = () => 'Basic ' + Buffer.from(`:${process.env.ADO_PAT}`).toString('base64');
+function mask(t) {
+  t = String(t);
+  if (process.env.ADO_PAT) t = t.replaceAll(adoAuth(), '***').replaceAll(Buffer.from(`:${process.env.ADO_PAT}`).toString('base64'), '***');
+  for (const s of secrets()) t = t.replaceAll(s, '***');
+  return t;
+}
+const pad = (n) => String(n).padStart(2, '0');
+const hhmmss = (d = new Date()) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+const ymd = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+function log(m) {
+  const line = `[${hhmmss()}] ${mask(m)}`;
+  console.log(line);
+  fs.appendFileSync(path.join(logDir, `${ymd()}.log`), line + '\n');
+}
+
+// ---------- git ----------
+// Lệnh chạm mạng dùng PAT qua header (máy chủ Linux thường không có credential manager)
+const NET = new Set(['fetch', 'clone', 'push']);
+function git(dir, a, { allowFail = false } = {}) {
+  const net = a.some((x) => NET.has(x));
+  const full = [...(dir ? ['-C', dir] : []), ...(net && process.env.ADO_PAT ? ['-c', `http.extraheader=Authorization: ${adoAuth()}`] : []), ...a];
+  const r = spawnSync('git', full, { encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
+  if (r.status !== 0 && !allowFail) throw new Error(mask(`git ${a.join(' ')} [${dir ?? ''}] -> ${out}`));
+  return r.status === 0 ? (r.stdout ?? '').trim() : '';
+}
+const ver = (s) => s.replace(/^v/, '').split('.').map(Number);
+const cmp = (a, b) => { const x = ver(a), y = ver(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
+
+function resolveRepo(item) {
+  const url = typeof item === 'string' ? item : item.url;
+  const branch = typeof item === 'string' ? null : item.branch ?? null;
+  const name = url.replace(/\/+$/, '').split('/').pop();
+  const dir = path.join(root, name);
+  if (!fs.existsSync(path.join(dir, '.git'))) { log(`Chưa có ${dir} -> git clone`); git(null, ['clone', '--quiet', url, dir]); }
+  return { name, dir, url, branch };
+}
+
+// Luôn fetch; chỉ fast-forward checkout hiện tại khi đang đúng nhánh cấu hình và cây sạch
+function updateRepo(r) {
+  git(r.dir, ['fetch', '--quiet', '--prune', 'origin']);
+  const cur = git(r.dir, ['branch', '--show-current']);
+  const dirty = git(r.dir, ['status', '--porcelain', '--untracked-files=no']).length > 0;
+  if (cur !== r.branch) return log(`${r.name}: checkout đang ở '${cur}' (cấu hình '${r.branch}') -> chỉ fetch, không pull`);
+  if (dirty) return log(`${r.name}: có thay đổi chưa commit -> chỉ fetch, không pull`);
+  try { git(r.dir, ['merge', '--ff-only', '--quiet', `origin/${r.branch}`]); log(`${r.name}: đã pull origin/${r.branch} mới nhất`); }
+  catch (e) { log(`${r.name}: không fast-forward được (${e.message}) -> bỏ qua pull`); }
+}
+
+// ---------- ADO: push + mở PR + auto-complete ----------
+async function ado(url, method, body) {
+  const res = await fetch(url, { method, headers: { Authorization: adoAuth(), 'Content-Type': 'application/json; charset=utf-8' }, body: body ? JSON.stringify(body) : undefined });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${method} ${url} -> ${res.status} ${text.slice(0, 300)}`);
+  return text ? JSON.parse(text) : {};
+}
+async function publishBranch(r, branch, base, title, desc) {
+  const res = { pushed: false, prId: null, prUrl: null, autoMerge: false, error: null };
+  if (!prCfg.enabled) return res;
+  if (!process.env.ADO_PAT) { res.error = 'thiếu ADO_PAT trong .env -> chưa push/PR'; log(`${r.name}: ${res.error}`); return res; }
+  try {
+    const m = r.url.match(/^(https?:\/\/.+?)\/([^/]+)\/_git\/([^/]+?)\/?$/);
+    if (!m) throw new Error(`không tách được collection/project/repo từ ${r.url}`);
+    const [, coll, proj, repo] = m;
+    const api = `${coll}/${proj}/_apis/git/repositories/${repo}`;
+    git(r.dir, ['push', 'origin', `${branch}:${branch}`]);
+    res.pushed = true; log(`${r.name}: đã push ${branch}`);
+    const q = `${api}/pullrequests?searchCriteria.sourceRefName=refs/heads/${branch}&searchCriteria.targetRefName=refs/heads/${base}&searchCriteria.status=active&api-version=5.0`;
+    let pr = (await ado(q, 'GET')).value?.[0];
+    if (!pr) {
+      pr = await ado(`${api}/pullrequests?api-version=5.0`, 'POST', { sourceRefName: `refs/heads/${branch}`, targetRefName: `refs/heads/${base}`, title, description: desc });
+      log(`${r.name}: đã mở PR #${pr.pullRequestId}`);
+    } else log(`${r.name}: PR #${pr.pullRequestId} đã có`);
+    res.prId = pr.pullRequestId; res.prUrl = `${coll}/${proj}/_git/${repo}/pullrequest/${pr.pullRequestId}`;
+    if (prCfg.autoMerge) {
+      const me = (await ado(`${coll}/_apis/connectionData?api-version=5.0-preview`, 'GET')).authenticatedUser.id;
+      await ado(`${api}/pullrequests/${pr.pullRequestId}?api-version=5.0`, 'PATCH', {
+        autoCompleteSetBy: { id: me },
+        completionOptions: { mergeStrategy: prCfg.mergeStrategy, deleteSourceBranch: !!prCfg.deleteSourceBranch, mergeCommitMessage: title, bypassPolicy: false },
+      });
+      res.autoMerge = true; log(`${r.name}: đã bật auto-complete cho PR #${pr.pullRequestId}`);
+    }
+  } catch (e) { res.error = mask(e.message); log(`${r.name}: PUBLISH LỖI ${res.error}`); }
+  return res;
+}
+
+// ---------- lịch sử ----------
+async function writeHistory(rec) {
+  fs.appendFileSync(path.join(here, 'history.jsonl'), JSON.stringify(rec) + '\n'); // luôn có bản local
+  const uri = process.env.AUTOSYNC_MONGO_URI;
+  if (!uri) return log('history -> mongo: bỏ qua (chưa đặt AUTOSYNC_MONGO_URI)');
+  let client;
+  try {
+    const { MongoClient } = await import('mongodb');
+    client = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 });
+    await client.connect();
+    const col = client.db(process.env.AUTOSYNC_MONGO_DB || 'auto_sync').collection(process.env.AUTOSYNC_MONGO_COLLECTION || 'sync_history');
+    await col.createIndex({ repo: 1, toVersion: 1, startedAt: -1 });
+    const r = await col.insertOne({ ...rec, startedAt: new Date(rec.startedAt), finishedAt: new Date(rec.finishedAt) });
+    log(`history -> mongo: OK ${r.insertedId}`);
+  } catch (e) { log(`history -> mongo LỖI: ${e.message}`); } finally { await client?.close(); }
+}
+
+// ---------- state + khóa ----------
+const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8').replace(/^\uFEFF/, '')) : {};
+const saveState = () => fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
+const lock = path.join(here, '.lock');
+if (fs.existsSync(lock)) {
+  const ageMin = (Date.now() - fs.statSync(lock).mtimeMs) / 60000;
+  if (ageMin < 180) { log(`Đang có lượt chạy khác (lock ${Math.round(ageMin)} phút) -> bỏ qua`); process.exit(0); }
+}
+fs.writeFileSync(lock, String(process.pid));
+const cleanup = () => fs.rmSync(lock, { force: true });
+process.on('exit', cleanup);
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(1));
+
+// ---------- chính ----------
+async function processRepo(r, target, latestTag, aid) {
+  const base = r.branch;
+  updateRepo(r);
+  const current = JSON.parse(git(r.dir, ['show', `origin/${base}:.fan-ai/manifest.json`])).version;
+  if (cmp(current, target) >= 0) return log(`${r.name}: ${current} đã mới nhất (origin/${base})`);
+
+  const branch = `chore/fan-ai-${target}`;
+  const key = `${r.name}@${target}`;
+  const title = `chore(ai): fan-ai ${target}`;
+  const has = git(r.dir, ['branch', '-a', '--list', branch, `origin/${branch}`, `remotes/origin/${branch}`]).length > 0;
+  if (has) { // nhánh của chính job này, đã OK nhưng chưa có PR (vd chưa có PAT lúc đó) -> đẩy lên
+    const st = state[key];
+    if (st?.status === 'OK' && !st.prId && prCfg.enabled && process.env.ADO_PAT && !DRY) {
+      const pub = await publishBranch(r, branch, base, title, `Nâng fan-ai ${current} → ${target} (tự động bởi auto-sync).\n\n${st.note}`);
+      if (pub.prId) { state[key] = { status: 'OK', at: st.at, note: st.note, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge }; saveState(); }
+    } else log(`${r.name}: ${current} -> ${target} đã có nhánh ${branch}, chờ merge`);
+    return;
+  }
+  if (state[key]?.status === 'NEEDS_HUMAN') return log(`${r.name}: ${key} cần người xử lý (${state[key].note}) -> không thử lại`);
+  if ((state[key]?.tries ?? 0) >= 3) return log(`${r.name}: ${key} đã lỗi 3 lần -> dừng`);
+
+  log(`${r.name}: ${current} -> ${target} (base origin/${base})`);
+  if (DRY) return;
+
+  // worktree AI-Delivery đúng tag
+  const aidWt = path.join(workRoot, `AI-Delivery-${latestTag}`);
+  if (!fs.existsSync(path.join(aidWt, 'bin', 'fan-ai.mjs'))) {
+    fs.rmSync(aidWt, { recursive: true, force: true });
+    git(aid, ['worktree', 'unlock', aidWt], { allowFail: true });
+    git(aid, ['worktree', 'prune']);
+    git(aid, ['worktree', 'add', '--detach', aidWt, latestTag]);
+  }
+  // worktree dự án
+  const wt = path.join(workRoot, `${r.name}-${target}`);
+  if (fs.existsSync(wt)) git(r.dir, ['worktree', 'remove', '--force', wt], { allowFail: true });
+  fs.rmSync(wt, { recursive: true, force: true });
+  git(r.dir, ['worktree', 'prune']);
+  git(r.dir, ['worktree', 'add', '-B', branch, wt, `origin/${base}`]);
+
+  // nhờ Claude
+  const prompt = fs.readFileSync(path.join(here, 'prompt.md'), 'utf8')
+    .replaceAll('{{repo}}', r.name).replaceAll('{{current}}', current).replaceAll('{{target}}', target)
+    .replaceAll('{{branch}}', branch).replaceAll('{{base}}', base).replaceAll('{{aidDir}}', aidWt);
+  const d = new Date();
+  const runLog = path.join(logDir, `${ymd(d).replaceAll('-', '')}-${pad(d.getHours())}${pad(d.getMinutes())}-${r.name}-${target}.txt`);
+  const startedAt = new Date();
+  const tools = 'Read,Edit,Write,Glob,Grep,Bash(node:*),Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(ls:*),Bash(cat:*)';
+  const c = spawnSync('claude', ['-p', '--model', claudeCfg.model, '--max-budget-usd', String(claudeCfg.maxBudgetUsd),
+    '--permission-mode', 'acceptEdits', '--allowedTools', tools, '--add-dir', aidWt],
+    { cwd: wt, input: prompt, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: process.env });
+  const out = mask(`${c.stdout ?? ''}${c.stderr ?? ''}${c.error ? '\n' + c.error.message : ''}`);
+  fs.writeFileSync(runLog, out);
+  const res = out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('RESULT:')).pop();
+
+  let newVer = null;
+  try { newVer = JSON.parse(fs.readFileSync(path.join(wt, '.fan-ai', 'manifest.json'), 'utf8')).version; } catch { /* để null */ }
+  // Hook của dự án có thể sửa file (vd docs/ai/brief.md) sau commit: ghi log, khôi phục về bản đã commit, rồi bắt buộc `fan-ai check` = 0
+  let leftover = git(wt, ['status', '--porcelain']);
+  if (leftover) {
+    log(`${r.name}: sau commit còn thay đổi chưa commit, khôi phục: ${leftover.split(/\r?\n/).map((l) => l.trim()).join(' | ')}`);
+    git(wt, ['checkout', '--', '.'], { allowFail: true });
+    leftover = git(wt, ['status', '--porcelain']);
+  }
+  const chk = spawnSync('node', [path.join(aidWt, 'bin', 'fan-ai.mjs'), 'check'], { cwd: wt, encoding: 'utf8' });
+  const checkOk = chk.status === 0;
+  if (!checkOk) log(`${r.name}: fan-ai check thoát ${chk.status}: ${mask(`${chk.stdout ?? ''}${chk.stderr ?? ''}`).trim().slice(0, 400)}`);
+  const dirty = leftover.length > 0 || !checkOk;
+  const committed = Number(git(wt, ['rev-list', '--count', `origin/${base}..HEAD`])) > 0;
+  const rec = { repo: r.name, url: r.url, fromVersion: current, toVersion: target, branch, baseBranch: base, runLog, host: os.hostname() };
+  const timing = () => ({ startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationSec: Math.round((Date.now() - startedAt) / 1000) });
+
+  if (res?.startsWith('RESULT: OK') && newVer === target && committed && !dirty) {
+    log(`${r.name}: OK -> ${branch} | ${res}`);
+    const pub = await publishBranch(r, branch, base, title, `Nâng fan-ai ${current} → ${target} (tự động bởi auto-sync).\n\n${res}`);
+    await writeHistory({ ...rec, status: 'OK', commit: git(wt, ['rev-parse', 'HEAD']), pushed: pub.pushed, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge, publishError: pub.error, note: res, ...timing() });
+    state[key] = { status: 'OK', at: new Date().toISOString(), note: res, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge };
+    git(r.dir, ['worktree', 'remove', '--force', wt]); // nhánh vẫn còn trong repo
+  } else {
+    const note = res ?? `không có RESULT; version=${newVer} committed=${committed} dirty/check-fail=${dirty}`;
+    const human = !!res?.includes('NEEDS_HUMAN');
+    const status = human ? 'NEEDS_HUMAN' : 'FAILED';
+    log(`${r.name}: THẤT BẠI/CẦN NGƯỜI -> ${note} (worktree giữ ở ${wt}, log ${runLog})`);
+    await writeHistory({ ...rec, status, commit: null, pushed: false, note, worktree: wt, ...timing() });
+    state[key] = { status, tries: (state[key]?.tries ?? 0) + 1, at: new Date().toISOString(), note };
+  }
+  saveState();
+}
+
+try {
+  const aidRepo = resolveRepo(cfg.aiDelivery);
+  const aid = aidRepo.dir;
+  if (aidRepo.branch) updateRepo(aidRepo);
+  git(aid, ['fetch', '--tags', '--force', '--quiet', 'origin']);
+  const latestTag = git(aid, ['tag', '--list', 'v*']).split(/\r?\n/).map((s) => s.trim()).filter((t) => /^v\d+\.\d+\.\d+$/.test(t)).sort(cmp).pop();
+  if (!latestTag) throw new Error('Không tìm thấy tag vX.Y.Z nào trong AI-Delivery');
+  const target = latestTag.slice(1);
+  log(`AI-Delivery mới nhất: ${latestTag}`);
+
+  for (const item of cfg.repos) {
+    const r = resolveRepo(item);
+    if (ONLY && r.name !== ONLY) continue;
+    if (!r.branch) { log(`${r.name}: config thiếu branch`); continue; }
+    try { await processRepo(r, target, latestTag, aid); } catch (e) { log(`${r.name}: LỖI ${e.message}`); }
+  }
+} catch (e) { log(`LỖI CHUNG: ${e.message}`); process.exitCode = 1; }

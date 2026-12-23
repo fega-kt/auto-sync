@@ -1,8 +1,8 @@
-﻿# Đăng ký Task Scheduler: chạy sync-ai-delivery.ps1 mỗi 1 giờ (ẩn cửa sổ, chạy khi đã đăng nhập).
+# Windows: đăng ký Task Scheduler chạy `node sync.mjs` mỗi 1 giờ (ẩn cửa sổ, chạy khi đã đăng nhập).
 # Gỡ: Unregister-ScheduledTask -TaskName 'AI-Delivery auto-sync' -Confirm:$false
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$act = New-ScheduledTaskAction -Execute 'powershell.exe' `
-  -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$here\sync-ai-delivery.ps1`"" -WorkingDirectory $here
+$node = (Get-Command node -ErrorAction Stop).Source
+$act = New-ScheduledTaskAction -Execute $node -Argument "sync.mjs" -WorkingDirectory $here
 $trg = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 1)
 $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2)
 Register-ScheduledTask -TaskName 'AI-Delivery auto-sync' -Action $act -Trigger $trg -Settings $set -Force | Out-Null
