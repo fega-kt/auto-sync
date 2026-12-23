@@ -55,20 +55,36 @@ Token và PAT bị che thành `***` trong log. Nên `chmod 600 .env` trên Linux
 **Linux server (không có giao diện):** lấy token bằng `claude setup-token` trên máy có trình duyệt, rồi dán vào `.env` trên server.
 Đây là cách duy nhất cho máy chủ không đăng nhập được Claude.
 
-## 4. `config.json`
+## 4. Config (lưu trong Mongo, dự phòng `config.json`)
+
+Job đọc config theo thứ tự: **Mongo** (collection `sync_config`, document `_id: "main"`) → nếu chưa có hoặc Mongo không tới được thì dùng **`config.json`**.
+Log mỗi lượt ghi nguồn đang dùng: `[config: mongo]` hoặc `[config: file]`; mỗi bản ghi lịch sử cũng có trường `configSource`.
 
 ```json
 {
   "aiDelivery": { "url": "…/_git/AI-Delivery", "branch": "main" },
-  "repos": [ { "url": "…/_git/phulong", "branch": "main" } ],
-  "pullRequest": { "enabled": true, "autoMerge": true, "mergeStrategy": "squash", "deleteSourceBranch": true }
+  "repos": [ { "url": "…/_git/phulong", "branch": "main", "enabled": true } ],
+  "pullRequest": { "enabled": true, "autoMerge": true, "mergeStrategy": "squash", "deleteSourceBranch": true },
+  "claude": { "model": "sonnet", "maxBudgetUsd": 5 }
 }
 ```
 
-- `branch` là nhánh gốc: nhánh nâng cấp tách từ đây và PR trỏ về đây. Thêm repo mới = thêm một dòng.
+- `branch` là nhánh gốc: nhánh nâng cấp tách từ đây và PR trỏ về đây. Thêm repo mới = thêm một phần tử vào `repos`.
+- `enabled: false` trên một repo = tạm tắt repo đó, không cần xoá.
 - `autoMerge: false` nếu chỉ muốn mở PR để người duyệt. Auto-complete **không bỏ qua policy**, nên PR vẫn phải đủ reviewer / build.
-- `enabled: false` để chỉ commit local, không push / PR.
-- Tuỳ chọn: `"claude": { "model": "sonnet", "maxBudgetUsd": 5 }`.
+- `pullRequest.enabled: false` để chỉ commit local, không push / PR.
+
+**Chuyển config lên Mongo (làm một lần):**
+```bash
+node sync.mjs --seed-config            # nạp config.json vào Mongo; có sẵn rồi thì từ chối, thêm --force để ghi đè
+node sync.mjs --show-config            # xem config đang dùng và nguồn của nó
+```
+Sau đó sửa trực tiếp document `sync_config` / `_id: "main"` bằng NoSQLBooster hoặc Atlas; lượt chạy kế tiếp (tối đa 15 phút) dùng bản mới, không cần deploy.
+`config.json` vẫn giữ làm bản dự phòng và mẫu; **nó không tự đồng bộ với Mongo**, nên nếu bạn đã chuyển sang Mongo thì sửa ở Mongo.
+Muốn ép dùng file (debug): đặt `AUTOSYNC_CONFIG_SOURCE=file`. Tên collection đổi được bằng `AUTOSYNC_MONGO_CONFIG_COLLECTION`.
+Config hỏng (thiếu `aiDelivery.url` hoặc `repos`) thì lượt chạy dừng và ghi `LỖI CHUNG`.
+
+Mongo URI và token vẫn nằm trong `.env` (không đưa lên Mongo, vì cần có URI mới đọc được config).
 
 ## 5. Chạy thử trước khi bật lịch
 
