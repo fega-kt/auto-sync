@@ -13,6 +13,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Ajv from 'ajv';
+import { parseClaudeResult } from './lib/claude-result.mjs';
+import { formatShortstat, renderPrDescription } from './lib/pr-description.mjs';
+import { vnParts } from './lib/time.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(here); // mỗi repo nằm ở <root>/<tên repo>
@@ -37,9 +40,8 @@ function mask(t) {
   for (const s of secrets()) t = t.replaceAll(s, '***');
   return t;
 }
-const pad = (n) => String(n).padStart(2, '0');
-const hhmmss = (d = new Date()) => `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-const ymd = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hhmmss = (d = new Date()) => vnParts(d).hms; // log theo giờ Việt Nam (GMT+7), kể cả khi server để UTC
+const ymd = (d = new Date()) => vnParts(d).ymd;
 function log(m) {
   const line = `[${hhmmss()}] ${mask(m)}`;
   console.log(line);
@@ -178,6 +180,7 @@ const CFG = { aiDelivery: 'cfg_ai_delivery', repos: 'cfg_repos', pullRequest: 'c
 const ajv = new Ajv({ allErrors: true, strict: false });
 const validators = Object.fromEntries(Object.values(CFG).map((name) => [name, ajv.compile(JSON.parse(fs.readFileSync(path.join(here, 'schemas', `${name}.schema.json`), 'utf8')))]));
 const isUuid = (id) => id?._bsontype === 'Binary' && id.sub_type === 4; // BSON UUID
+const validateResult = ajv.compile(JSON.parse(fs.readFileSync(path.join(here, 'schemas', 'claude_result.schema.json'), 'utf8'))); // khuôn đầu ra của Claude
 function schemaErrors(table, doc) { // trả về chuỗi lỗi, hoặc null nếu hợp lệ; _id bắt buộc là UUID
   const v = validators[table];
   const errs = v(doc) ? [] : v.errors.map((e) => `${e.instancePath ? e.instancePath.slice(1) : 'dòng'} ${e.message}`);
@@ -255,8 +258,8 @@ async function processRepo(r, target, latestTag, aid) {
   if (has) { // nhánh của chính job này, đã OK nhưng chưa có PR (vd chưa có PAT lúc đó) -> đẩy lên
     const st = state[key];
     if (st?.status === 'OK' && !st.prId && prCfg.enabled && process.env.ADO_PAT && !DRY) {
-      const pub = await publishBranch(r, branch, base, title, `Nâng fan-ai ${current} → ${target} (tự động bởi auto-sync).\n\n${st.note}`);
-      if (pub.prId) { state[key] = { status: 'OK', at: st.at, note: st.note, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge }; saveState(); }
+      const pub = await publishBranch(r, branch, base, title, st.desc ?? `Nâng fan-ai ${current} → ${target} (tự động bởi auto-sync).\n\n${st.note}`);
+      if (pub.prId) { state[key] = { status: 'OK', at: st.at, note: st.note, desc: st.desc, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge }; saveState(); }
       await note('PUBLISHED', { branch, pushed: pub.pushed, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge, publishError: pub.error });
     } else { log(`${r.name}: ${current} -> ${target} đã có nhánh ${branch}, chờ merge`); await note('WAITING_MERGE', { branch, prId: st?.prId ?? null, prUrl: st?.prUrl ?? null }); }
     return;
@@ -285,9 +288,9 @@ async function processRepo(r, target, latestTag, aid) {
   // nhờ Claude
   const prompt = fs.readFileSync(path.join(here, 'prompt.md'), 'utf8')
     .replaceAll('{{repo}}', r.name).replaceAll('{{current}}', current).replaceAll('{{target}}', target)
-    .replaceAll('{{sha}}', aidSha.slice(0, 7)).replaceAll('{{branch}}', branch).replaceAll('{{base}}', base).replaceAll('{{aidDir}}', aidWt);
+    .replaceAll('{{resultSchema}}', JSON.stringify(JSON.parse(fs.readFileSync(path.join(here, 'schemas', 'claude_result.schema.json'), 'utf8')), null, 2)).replaceAll('{{sha}}', aidSha.slice(0, 7)).replaceAll('{{branch}}', branch).replaceAll('{{base}}', base).replaceAll('{{aidDir}}', aidWt);
   const d = new Date();
-  const runLog = path.join(logDir, `${ymd(d).replaceAll('-', '')}-${pad(d.getHours())}${pad(d.getMinutes())}-${r.name}-${target}.txt`);
+  const runLog = path.join(logDir, `${ymd(d).replaceAll('-', '')}-${vnParts(d).hm.replace(':', '')}-${r.name}-${target}.txt`);
   const startedAt = new Date();
   const tools = 'Read,Edit,Write,Glob,Grep,Bash(node:*),Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(ls:*),Bash(cat:*)';
   const c = spawnSync('claude', ['-p', '--model', claudeCfg.model, '--max-budget-usd', String(claudeCfg.maxBudgetUsd),
@@ -295,7 +298,7 @@ async function processRepo(r, target, latestTag, aid) {
     { cwd: wt, input: prompt, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: process.env });
   const out = mask(`${c.stdout ?? ''}${c.stderr ?? ''}${c.error ? '\n' + c.error.message : ''}`);
   fs.writeFileSync(runLog, out);
-  const res = out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('RESULT:')).pop();
+  const parsed = parseClaudeResult(out, validateResult); // { ok, data | error }
 
   let newVer = null;
   try { newVer = JSON.parse(fs.readFileSync(path.join(wt, '.fan-ai', 'manifest.json'), 'utf8')).version; } catch { /* để null */ }
@@ -314,15 +317,19 @@ async function processRepo(r, target, latestTag, aid) {
   const rec = { kind: 'sync', repo: r.name, url: r.url, fromVersion: current, toVersion: target, branch, baseBranch: base, runLog, host: os.hostname() };
   const timing = () => ({ startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationSec: Math.round((Date.now() - startedAt) / 1000) });
 
-  if (res?.startsWith('RESULT: OK') && newVer === target && committed && !dirty) {
-    log(`${r.name}: OK -> ${branch} | ${res}`);
-    const pub = await publishBranch(r, branch, base, title, `Nâng fan-ai ${current} → ${target} (tự động bởi auto-sync).\n\n${res}`);
-    await writeHistory({ ...rec, status: 'OK', commit: git(wt, ['rev-parse', 'HEAD']), pushed: pub.pushed, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge, publishError: pub.error, note: res, ...timing() });
-    state[key] = { status: 'OK', at: new Date().toISOString(), note: res, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge };
+  if (parsed.ok && parsed.data.status === 'OK' && newVer === target && committed && !dirty) {
+    log(`${r.name}: OK -> ${branch} | ${parsed.data.summary}`);
+    const desc = renderPrDescription(fs.readFileSync(path.join(here, 'templates', 'pr-description.md'), 'utf8'), {
+      current, target, aidSha, aidUrl: cfg.aiDelivery.url, shortstat: formatShortstat(git(wt, ['diff', '--shortstat', `origin/${base}..HEAD`])),
+      summary: parsed.data.summary, todos: parsed.data.todos, autoMerge: prCfg.autoMerge, mergeStrategy: prCfg.mergeStrategy, host: os.hostname() });
+    const pub = await publishBranch(r, branch, base, title, desc);
+    await writeHistory({ ...rec, status: 'OK', commit: git(wt, ['rev-parse', 'HEAD']), pushed: pub.pushed, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge, publishError: pub.error, note: parsed.data.summary, todos: parsed.data.todos, ...timing() });
+    state[key] = { status: 'OK', at: new Date().toISOString(), note: parsed.data.summary, desc, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge };
     git(r.dir, ['worktree', 'remove', '--force', wt]); // nhánh vẫn còn trong repo
   } else {
-    const note = res ?? `không có RESULT; version=${newVer} committed=${committed} dirty/check-fail=${dirty}`;
-    const human = !!res?.includes('NEEDS_HUMAN');
+    const detail = `version=${newVer} committed=${committed} dirty/check-fail=${dirty}`;
+    const note = parsed.ok ? `${parsed.data.summary} (${detail})` : `đầu ra Claude sai khuôn: ${parsed.error} (${detail})`;
+    const human = parsed.ok && parsed.data.status === 'NEEDS_HUMAN';
     const status = human ? 'NEEDS_HUMAN' : 'FAILED';
     log(`${r.name}: THẤT BẠI/CẦN NGƯỜI -> ${note} (worktree giữ ở ${wt}, log ${runLog})`);
     await writeHistory({ ...rec, status, commit: null, pushed: false, note, worktree: wt, ...timing() });

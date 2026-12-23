@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "claude_result",
+  "title": "claude_result",
+  "description": "Kết quả Claude in ở DÒNG CUỐI CÙNG của đầu ra, dạng một dòng: RESULT_JSON: {...} (JSON hợp lệ, không bọc ```). Script đọc dòng này để dựng mô tả PR; sai khuôn thì lượt chạy bị coi là thất bại.",
+  "type": "object",
+  "required": ["status", "summary", "todos"],
+  "properties": {
+    "status": {
+      "enum": ["OK", "NEEDS_HUMAN"],
+      "description": "OK = đã sync, `fan-ai check` thoát 0 và đã commit. NEEDS_HUMAN = dừng vì cần người quyết định, KHÔNG commit nửa vời."
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "description": "Đúng 1 câu. status OK: đã sync repo nào từ bản nào lên bản nào. status NEEDS_HUMAN: lý do dừng. Không nhắc tới push, PR, merge."
+    },
+    "todos": {
+      "type": "array",
+      "maxItems": 20,
+      "items": { "type": "string", "minLength": 1, "maxLength": 400 },
+      "description": "Mỗi phần tử là MỘT việc người phải làm sau khi merge (theo mục \"Dự án:\" của CHANGELOG), nói rõ lệnh hoặc khóa cấu hình. Không có việc nào thì []."
+    }
+  },
+  "additionalProperties": false
+}

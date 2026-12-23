@@ -16,6 +16,13 @@ Quy tắc cứng:
 - KHÔNG sửa tay file do fan-ai quản lý (`check-managed` sẽ fail). Không ký/điền trường Human (GA, GB, GT, CLOSE, G1/G2/G3, PRA, W12).
 - Nếu gặp việc cần quyết định của người (khóa cấu hình phải chọn giá trị nghiệp vụ, xung đột không rõ), DỪNG, không commit nửa vời, và báo rõ.
 
-Kết thúc: in ĐÚNG MỘT dòng cuối cùng, một trong hai dạng:
-`RESULT: OK | <tóm tắt 1 câu> | <các việc người cần làm thêm, hoặc "none">`
-`RESULT: NEEDS_HUMAN | <lý do ngắn>`
+Kết thúc, DÒNG CUỐI CÙNG của đầu ra phải là đúng một dòng `RESULT_JSON: <JSON một dòng>` theo schema dưới đây (không bọc trong ```). Script đọc dòng này để dựng mô tả PR; sai khuôn thì lượt chạy bị coi là thất bại. KHÔNG nhắc tới push, PR hay merge trong nội dung, vì script lo phần đó.
+
+Schema:
+{{resultSchema}}
+
+Ví dụ khi xong:
+RESULT_JSON: {"status":"OK","summary":"Đã sync phulong từ fan-ai 0.79.1 lên 0.84.1, ghi 28 file.","todos":["Khai nextBatch.approvers trong fan-ai.config.json","Cài lại lịch autopilot: scripts/ai/autopilot-systemd.sh install <phút>"]}
+
+Ví dụ khi cần người quyết định:
+RESULT_JSON: {"status":"NEEDS_HUMAN","summary":"Thiếu khóa cấu hình X, cần chọn giá trị nghiệp vụ.","todos":[]}
