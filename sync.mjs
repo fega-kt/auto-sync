@@ -119,21 +119,51 @@ async function publishBranch(r, branch, base, title, desc) {
 }
 
 // ---------- lịch sử ----------
-async function writeHistory(rec) {
-  fs.appendFileSync(path.join(here, 'history.jsonl'), JSON.stringify(rec) + '\n'); // luôn có bản local
+// Ghi MỌI lượt quét (kể cả không cần nâng) vào Mongo + history.jsonl. Một kết nối cho cả lượt chạy.
+const runId = `${ymd()}T${hhmmss().replaceAll(':', '')}-${process.pid}`;
+let mongo = null, mongoCol = null, mongoTried = false;
+async function getCol() {
+  if (mongoCol || mongoTried) return mongoCol;
+  mongoTried = true;
   const uri = process.env.AUTOSYNC_MONGO_URI;
-  if (!uri) return log('history -> mongo: bỏ qua (chưa đặt AUTOSYNC_MONGO_URI)');
-  let client;
+  if (!uri) { log('history -> mongo: bỏ qua (chưa đặt AUTOSYNC_MONGO_URI)'); return null; }
   try {
     const { MongoClient } = await import('mongodb');
-    client = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 });
-    await client.connect();
-    const col = client.db(process.env.AUTOSYNC_MONGO_DB || 'auto_sync').collection(process.env.AUTOSYNC_MONGO_COLLECTION || 'sync_history');
-    await col.createIndex({ repo: 1, toVersion: 1, startedAt: -1 });
-    const r = await col.insertOne({ ...rec, startedAt: new Date(rec.startedAt), finishedAt: new Date(rec.finishedAt) });
-    log(`history -> mongo: OK ${r.insertedId}`);
-  } catch (e) { log(`history -> mongo LỖI: ${e.message}`); } finally { await client?.close(); }
+    mongo = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 });
+    await mongo.connect();
+    mongoCol = mongo.db(process.env.AUTOSYNC_MONGO_DB || 'auto_sync').collection(process.env.AUTOSYNC_MONGO_COLLECTION || 'sync_history');
+    await mongoCol.createIndex({ repo: 1, toVersion: 1, startedAt: -1 });
+    await mongoCol.createIndex({ runId: 1 });
+  } catch (e) { log(`history -> mongo LỖI: ${mask(e.message)}`); mongoCol = null; }
+  return mongoCol;
 }
+async function writeHistory(rec) {
+  const now = new Date().toISOString();
+  rec = { runId, host: os.hostname(), startedAt: now, finishedAt: now, ...rec };
+  fs.appendFileSync(path.join(here, 'history.jsonl'), JSON.stringify(rec) + '\n'); // luôn có bản local
+  const col = await getCol();
+  if (!col) return;
+  try { await col.insertOne({ ...rec, startedAt: new Date(rec.startedAt), finishedAt: new Date(rec.finishedAt) }); }
+  catch (e) { log(`history -> mongo LỖI: ${mask(e.message)}`); }
+}
+async function closeHistory() { try { await mongo?.close(); } catch { /* bỏ qua */ } }
+
+// node sync.mjs --import-history <file.jsonl>: nạp bản ghi cũ (vd từ máy khác) vào Mongo, bỏ qua bản đã có
+async function importHistory(file) {
+  const col = await getCol();
+  if (!col) { console.error('Không kết nối được Mongo (kiểm tra AUTOSYNC_MONGO_URI trong .env)'); process.exit(1); }
+  let n = 0, dup = 0;
+  for (const line of fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean)) {
+    const rec = JSON.parse(line);
+    const doc = { ...rec, startedAt: new Date(rec.startedAt), finishedAt: new Date(rec.finishedAt ?? rec.startedAt) };
+    const r = await col.updateOne({ repo: doc.repo, toVersion: doc.toVersion, status: doc.status, startedAt: doc.startedAt }, { $setOnInsert: doc }, { upsert: true });
+    r.upsertedCount ? n++ : dup++;
+  }
+  console.log(`Đã nạp ${n} bản ghi, bỏ qua ${dup} bản đã có.`);
+  await closeHistory();
+  process.exit(0);
+}
+if (args.includes('--import-history')) await importHistory(args[args.indexOf('--import-history') + 1]);
 
 // ---------- state + khóa ----------
 const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8').replace(/^\uFEFF/, '')) : {};
@@ -153,7 +183,9 @@ async function processRepo(r, target, latestTag, aid) {
   const base = r.branch;
   updateRepo(r);
   const current = JSON.parse(git(r.dir, ['show', `origin/${base}:.fan-ai/manifest.json`])).version;
-  if (cmp(current, target) >= 0) return log(`${r.name}: ${current} đã mới nhất (origin/${base})`);
+  // mỗi lượt quét đều ghi một bản ghi (trừ --dry-run để không làm bẩn lịch sử)
+  const note = (status, extra = {}) => DRY ? null : writeHistory({ kind: 'check', status, repo: r.name, url: r.url, baseBranch: base, fromVersion: current, toVersion: target, aiDeliveryTag: latestTag, ...extra });
+  if (cmp(current, target) >= 0) { log(`${r.name}: ${current} đã mới nhất (origin/${base})`); await note('UP_TO_DATE'); return; }
 
   const branch = `chore/fan-ai-${target}`;
   const key = `${r.name}@${target}`;
@@ -164,11 +196,12 @@ async function processRepo(r, target, latestTag, aid) {
     if (st?.status === 'OK' && !st.prId && prCfg.enabled && process.env.ADO_PAT && !DRY) {
       const pub = await publishBranch(r, branch, base, title, `Nâng fan-ai ${current} → ${target} (tự động bởi auto-sync).\n\n${st.note}`);
       if (pub.prId) { state[key] = { status: 'OK', at: st.at, note: st.note, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge }; saveState(); }
-    } else log(`${r.name}: ${current} -> ${target} đã có nhánh ${branch}, chờ merge`);
+      await note('PUBLISHED', { branch, pushed: pub.pushed, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge, publishError: pub.error });
+    } else { log(`${r.name}: ${current} -> ${target} đã có nhánh ${branch}, chờ merge`); await note('WAITING_MERGE', { branch, prId: st?.prId ?? null, prUrl: st?.prUrl ?? null }); }
     return;
   }
-  if (state[key]?.status === 'NEEDS_HUMAN') return log(`${r.name}: ${key} cần người xử lý (${state[key].note}) -> không thử lại`);
-  if ((state[key]?.tries ?? 0) >= 3) return log(`${r.name}: ${key} đã lỗi 3 lần -> dừng`);
+  if (state[key]?.status === 'NEEDS_HUMAN') { log(`${r.name}: ${key} cần người xử lý (${state[key].note}) -> không thử lại`); await note('SKIPPED_NEEDS_HUMAN', { branch, note: state[key].note }); return; }
+  if ((state[key]?.tries ?? 0) >= 3) { log(`${r.name}: ${key} đã lỗi 3 lần -> dừng`); await note('SKIPPED_RETRY_LIMIT', { branch, note: state[key].note }); return; }
 
   log(`${r.name}: ${current} -> ${target} (base origin/${base})`);
   if (DRY) return;
@@ -217,7 +250,7 @@ async function processRepo(r, target, latestTag, aid) {
   if (!checkOk) log(`${r.name}: fan-ai check thoát ${chk.status}: ${mask(`${chk.stdout ?? ''}${chk.stderr ?? ''}`).trim().slice(0, 400)}`);
   const dirty = leftover.length > 0 || !checkOk;
   const committed = Number(git(wt, ['rev-list', '--count', `origin/${base}..HEAD`])) > 0;
-  const rec = { repo: r.name, url: r.url, fromVersion: current, toVersion: target, branch, baseBranch: base, runLog, host: os.hostname() };
+  const rec = { kind: 'sync', repo: r.name, url: r.url, fromVersion: current, toVersion: target, branch, baseBranch: base, runLog, host: os.hostname() };
   const timing = () => ({ startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationSec: Math.round((Date.now() - startedAt) / 1000) });
 
   if (res?.startsWith('RESULT: OK') && newVer === target && committed && !dirty) {
@@ -251,6 +284,7 @@ try {
     const r = resolveRepo(item);
     if (ONLY && r.name !== ONLY) continue;
     if (!r.branch) { log(`${r.name}: config thiếu branch`); continue; }
-    try { await processRepo(r, target, latestTag, aid); } catch (e) { log(`${r.name}: LỖI ${e.message}`); }
+    try { await processRepo(r, target, latestTag, aid); } catch (e) { log(`${r.name}: LỖI ${e.message}`); if (!DRY) await writeHistory({ kind: 'check', status: 'ERROR', repo: r.name, url: r.url, baseBranch: r.branch, toVersion: target, aiDeliveryTag: latestTag, note: mask(e.message) }); }
   }
-} catch (e) { log(`LỖI CHUNG: ${e.message}`); process.exitCode = 1; }
+} catch (e) { log(`LỖI CHUNG: ${e.message}`); process.exitCode = 1; if (!DRY) await writeHistory({ kind: 'check', status: 'ERROR', repo: 'AI-Delivery', note: mask(e.message) }); }
+await closeHistory();
