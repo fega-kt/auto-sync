@@ -43,9 +43,24 @@ function mask(t) {
 }
 const hhmmss = (d = new Date()) => vnParts(d).hms; // log theo giờ Việt Nam (GMT+7), kể cả khi server để UTC
 const ymd = (d = new Date()) => vnParts(d).ymd;
+// Màu chỉ cho console (khi là terminal, hoặc đặt FORCE_COLOR=1; NO_COLOR=1 để tắt). File log luôn là chữ thường.
+const useColor = !process.env.NO_COLOR && (process.env.FORCE_COLOR ? process.env.FORCE_COLOR !== '0' : process.stdout.isTTY);
+const paint = (code, s) => (useColor ? `\x1b[${code}m${s}\x1b[0m` : s);
+function colorize(msg) {
+  const m = /^([\w. -]+?): (.*)$/s.exec(msg); // "<repo>: nội dung"
+  const [name, body] = m ? [m[1], m[2]] : ['', msg];
+  const rest = (c) => (m ? `${paint('1;35', name)}: ${paint(c, body)}` : paint(c, body));
+  if (/LỖI|THẤT BẠI|CẦN NGƯỜI|lỗi \d+ lần|cần người xử lý|thoát \d/.test(body)) return rest('1;31'); // đỏ
+  if (/^OK ->/.test(body)) return rest('1;32'); // xanh lá đậm: sync thành công
+  if (/đã push|đã mở PR|đã bật auto-complete/.test(body)) return rest('32'); // xanh lá
+  if (/mới nhất \(|đã pull/.test(body)) return rest('2'); // mờ: không có gì mới
+  if (/->|chờ merge|khôi phục|bỏ qua|chỉ fetch|có thay đổi chưa commit/.test(body)) return rest('33'); // vàng: đang nâng / cần chú ý
+  return rest('0');
+}
 function log(m) {
-  const line = `[${hhmmss()}] ${mask(m)}`;
-  console.log(line);
+  const msg = mask(m);
+  const line = `[${hhmmss()}] ${msg}`;
+  console.log(useColor ? `${paint('36', `[${hhmmss()}]`)} ${colorize(msg)}` : line);
   fs.appendFileSync(path.join(logDir, `${ymd()}.log`), line + '\n');
 }
 
