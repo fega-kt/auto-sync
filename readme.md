@@ -60,7 +60,7 @@ Config nằm hoàn toàn trong Mongo, database `auto_sync` (đổi bằng `AUTOS
 Tên bảng cố định trong code; job tự tạo bảng nếu chưa có, **dữ liệu bạn tự thêm**.
 
 **Quy ước chung cho cả 3 bảng:**
-- `_id` của mọi dòng là **UUID** (BSON UUID; NoSQLBooster hiển thị `UUID("...")`). `_id` kiểu khác (chuỗi, ObjectId) bị coi là sai schema.
+- `_id` của mọi dòng là **ObjectId** (Mongo tự cấp; NoSQLBooster hiển thị `ObjectId("...")`). `_id` kiểu khác (chuỗi, UUID) bị coi là sai schema. Dòng cũ đang dùng UUID: chạy [scripts/migrate-uuid-to-objectid.js](scripts/migrate-uuid-to-objectid.js) trong NoSQLBooster để đổi.
 - **Mọi trường đều bắt buộc**, không có giá trị mặc định ngầm. Trường lạ (vd `note`) được bỏ qua.
 - Cả 3 bảng phải có dữ liệu. Thiếu bảng nào thì lượt chạy dừng và ghi `LỖI CHUNG`, không nâng gì.
 
@@ -73,26 +73,26 @@ Tên bảng cố định trong code; job tự tạo bảng nếu chưa có, **d�
 Mở file schema để xem từng trường: kiểu, ý nghĩa, ví dụ. Job dùng chính các file này để kiểm tra dữ liệu mỗi lượt quét, nên tài liệu không bao giờ lệch với code.
 
 **Dữ liệu sai xử lý thế nào:**
-- Dòng sai trong `cfg_repos` (sai link, thiếu trường, `_id` không phải UUID): **bỏ qua repo đó**, ghi cảnh báo nêu rõ trường sai; các repo khác vẫn chạy. Hai dòng trùng `url` thì chỉ dùng dòng đầu.
+- Dòng sai trong `cfg_repos` (sai link, thiếu trường, `_id` không phải ObjectId): **bỏ qua repo đó**, ghi cảnh báo nêu rõ trường sai; các repo khác vẫn chạy. Hai dòng trùng `url` thì chỉ dùng dòng đầu.
 - Sai trong `cfg_ai_delivery` hoặc `cfg_pull_request`, bảng 1 dòng có nhiều hơn 1 dòng, hoặc không còn repo hợp lệ nào: lượt chạy **dừng**, vì đoán giá trị ở đây có thể mở PR sai.
 
 ### Thêm dữ liệu (chạy trong NoSQLBooster, chọn database `auto_sync`)
 ```js
-db.cfg_ai_delivery.insertOne({ _id: UUID(),
+db.cfg_ai_delivery.insertOne({
   url: "https://ado.sharepoint.vn/Projects/AI-Delivery/_git/AI-Delivery", branch: "main" });
 
 db.cfg_repos.insertMany([
-  { _id: UUID(), url: "https://ado.sharepoint.vn/Projects/phulong/_git/phulong",     branch: "main",   enabled: true },
-  { _id: UUID(), url: "https://ado.sharepoint.vn/Projects/geleximco/_git/geleximco", branch: "main",   enabled: true },
-  { _id: UUID(), url: "https://ado.sharepoint.vn/Projects/RFA-V4/_git/RFA-V4",       branch: "master", enabled: true }
+  { url: "https://ado.sharepoint.vn/Projects/phulong/_git/phulong",     branch: "main",   enabled: true },
+  { url: "https://ado.sharepoint.vn/Projects/geleximco/_git/geleximco", branch: "main",   enabled: true },
+  { url: "https://ado.sharepoint.vn/Projects/RFA-V4/_git/RFA-V4",       branch: "master", enabled: true }
 ]);
 
-db.cfg_pull_request.insertOne({ _id: UUID(),
+db.cfg_pull_request.insertOne({
   enabled: true, autoMerge: true, mergeStrategy: "squash", deleteSourceBranch: true });
 ```
 Chạy lại các lệnh này sẽ tạo thêm dòng trùng; kiểm tra trước bằng `db.cfg_repos.find()`.
 
-Hoặc dùng script (an toàn khi chạy lại: không tạo dòng trùng, dòng đã có thì giữ nguyên, tự cấp UUID, kiểm tra schema trước khi ghi):
+Hoặc dùng script (an toàn khi chạy lại: không tạo dòng trùng, dòng đã có thì giữ nguyên, tự cấp ObjectId, kiểm tra schema trước khi ghi):
 ```bash
 node scripts/insert-config.mjs --dry-run   # chỉ in ra, không ghi
 node scripts/insert-config.mjs             # thêm dòng còn thiếu

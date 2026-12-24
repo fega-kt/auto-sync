@@ -177,12 +177,12 @@ if (args.includes('--import-history')) await importHistory(args[args.indexOf('--
 const CFG = { aiDelivery: 'cfg_ai_delivery', repos: 'cfg_repos', pullRequest: 'cfg_pull_request' };
 const ajv = new Ajv({ allErrors: true, strict: false });
 const validators = Object.fromEntries(Object.values(CFG).map((name) => [name, ajv.compile(JSON.parse(fs.readFileSync(path.join(here, 'schemas', `${name}.schema.json`), 'utf8')))]));
-const isUuid = (id) => id?._bsontype === 'Binary' && id.sub_type === 4; // BSON UUID
+const isObjectId = (id) => id?._bsontype === 'ObjectId' || id?._bsontype === 'ObjectID'; // BSON ObjectId
 const validateResult = ajv.compile(JSON.parse(fs.readFileSync(path.join(here, 'schemas', 'claude_result.schema.json'), 'utf8'))); // khuôn đầu ra của Claude
-function schemaErrors(table, doc) { // trả về chuỗi lỗi, hoặc null nếu hợp lệ; _id bắt buộc là UUID
+function schemaErrors(table, doc) { // trả về chuỗi lỗi, hoặc null nếu hợp lệ; _id bắt buộc là ObjectId
   const v = validators[table];
   const errs = v(doc) ? [] : v.errors.map((e) => `${e.instancePath ? e.instancePath.slice(1) : 'dòng'} ${e.message}`);
-  if (!isUuid(doc._id)) errs.push('_id phải là UUID');
+  if (!isObjectId(doc._id)) errs.push('_id phải là ObjectId (dòng cũ dùng UUID: chạy scripts/migrate-uuid-to-objectid.js)');
   return errs.length ? errs.join('; ') : null;
 }
 const stripMeta = ({ _id, updatedAt, ...rest }) => rest;

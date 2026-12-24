@@ -11,7 +11,7 @@
   ],
   "properties": {
     "_id": {
-      "description": "Khoá của dòng: BSON UUID (Binary subtype 4), bắt buộc. Trong NoSQLBooster hiển thị dạng UUID(\"...\")."
+      "description": "Khoá của dòng: BSON ObjectId, bắt buộc. Trong NoSQLBooster hiển thị dạng ObjectId(\"...\")."
     },
     "url": {
       "type": "string",

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Nạp dữ liệu mẫu (3 repo hiện tại) vào 3 bảng cfg_* trong Mongo; mỗi dòng nhận một _id UUID.
+// Nạp dữ liệu mẫu (3 repo hiện tại) vào 3 bảng cfg_* trong Mongo; mỗi dòng nhận một _id ObjectId.
 //   node scripts/insert-config.mjs              # thêm dòng còn thiếu; dòng đã có thì GIỮ NGUYÊN (không ghi đè chỉnh sửa của bạn)
 //   node scripts/insert-config.mjs --force      # ghi đè các dòng này bằng dữ liệu cũ
 //   node scripts/insert-config.mjs --dry-run    # chỉ in ra, không ghi
@@ -8,14 +8,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Ajv from 'ajv';
-import { MongoClient, UUID } from 'mongodb';
+import { MongoClient, ObjectId } from 'mongodb';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (fs.existsSync(path.join(root, '.env'))) process.loadEnvFile(path.join(root, '.env'));
 const FORCE = process.argv.includes('--force');
 const DRY = process.argv.includes('--dry-run');
 
-// ---------- dữ liệu mẫu (không ghi _id: script tự cấp UUID) ----------
+// ---------- dữ liệu mẫu (không ghi _id: script tự cấp ObjectId) ----------
 const DATA = {
   cfg_ai_delivery: [
     { url: 'https://ado.sharepoint.vn/Projects/AI-Delivery/_git/AI-Delivery', branch: 'main' },
@@ -41,7 +41,7 @@ if (bad) process.exit(1);
 
 if (DRY) {
   for (const [table, docs] of Object.entries(DATA)) { console.log(`${table}:`); for (const d of docs) console.log('  ', JSON.stringify(d)); }
-  console.log('(dry-run: chưa ghi gì; khi ghi, mỗi dòng nhận một _id UUID)');
+  console.log('(dry-run: chưa ghi gì; khi ghi, mỗi dòng nhận một _id ObjectId)');
   process.exit(0);
 }
 
@@ -62,7 +62,7 @@ try {
       const filter = table === 'cfg_repos' ? { url: d.url } : {};
       const existing = await col.findOne(filter);
       const doc = { ...d, updatedAt: now };
-      if (!existing) { await col.insertOne({ _id: new UUID(), ...doc }); added++; }
+      if (!existing) { await col.insertOne({ _id: new ObjectId(), ...doc }); added++; }
       else if (FORCE) { await col.replaceOne({ _id: existing._id }, doc); replaced++; }
       else kept++;
     }
