@@ -9,7 +9,7 @@ Các bước:
 3. Chạy `node {{aidDir}}/bin/fan-ai.mjs sync` (không dùng `--force` trừ khi dry-run báo file trùng tên mà diff cho thấy chỉ là tài sản do fan-ai quản lý).
 4. Chạy `node {{aidDir}}/bin/fan-ai.mjs check` — phải thoát 0. Nếu CHANGELOG yêu cầu việc sau sync (vd `deps --audit`) mà chạy được an toàn, không cần mạng/PAT, thì chạy.
 5. Kiểm tra `.fan-ai/manifest.json` có `"version": "{{target}}"`.
-6. `git add -A` rồi `git commit -m "chore(ai): fan-ai {{target}}"` (trên nhánh hiện tại). Cuối message commit thêm dòng trống rồi: `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.
+6. `git add -A` rồi `git commit -m "chore(ai): fan-ai {{target}}"` (trên nhánh hiện tại). {{coAuthor}}
 
 Quy tắc cứng:
 - KHÔNG đọc `.env*`, không in PAT/token/mật khẩu. KHÔNG `git push`, KHÔNG merge, KHÔNG đổi nhánh, KHÔNG xoá file ngoài những gì `sync` tự xoá.

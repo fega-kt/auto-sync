@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Quét version AI-Delivery mới nhất; repo nào cũ hơn thì nhờ Claude (prompt.md) nâng lên.
+// Quét version AI-Delivery mới nhất; repo nào cũ hơn thì nhờ AI (claude hoặc agy, prompt.md) nâng lên.
 // Mỗi repo làm trong git worktree riêng -> không đụng thay đổi đang làm dở của người dùng.
 // Kết quả: nhánh chore/fan-ai-<ver> đã commit, push, mở PR, bật auto-complete (nếu có ADO_PAT), ghi lịch sử (Mongo + history.jsonl).
 // Chạy được trên Windows và Linux/macOS.
@@ -17,6 +17,7 @@ import { parseClaudeResult } from './lib/claude-result.mjs';
 import { formatShortstat, renderPrDescription } from './lib/pr-description.mjs';
 import { vnParts } from './lib/time.mjs';
 import { parseAdoUrl } from './lib/ado-url.mjs';
+import { agentCommand, agentName, commitTrailer } from './lib/agent.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(here); // mỗi repo nằm ở <root>/<tên repo>
@@ -33,7 +34,7 @@ const stateFile = path.join(here, 'state.json');
 fs.mkdirSync(logDir, { recursive: true });
 
 // ---------- log (che token) ----------
-const secrets = () => ['ADO_PAT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'].map((k) => process.env[k]).filter(Boolean);
+const secrets = () => ['ADO_PAT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'].map((k) => process.env[k]).filter(Boolean);
 const adoAuth = () => 'Basic ' + Buffer.from(`:${process.env.ADO_PAT}`).toString('base64');
 function mask(t) {
   t = String(t);
@@ -193,7 +194,7 @@ const CFG = { aiDelivery: 'cfg_ai_delivery', repos: 'cfg_repos', pullRequest: 'c
 const ajv = new Ajv({ allErrors: true, strict: false });
 const validators = Object.fromEntries(Object.values(CFG).map((name) => [name, ajv.compile(JSON.parse(fs.readFileSync(path.join(here, 'schemas', `${name}.schema.json`), 'utf8')))]));
 const isObjectId = (id) => id?._bsontype === 'ObjectId' || id?._bsontype === 'ObjectID'; // BSON ObjectId
-const validateResult = ajv.compile(JSON.parse(fs.readFileSync(path.join(here, 'schemas', 'claude_result.schema.json'), 'utf8'))); // khuôn đầu ra của Claude
+const validateResult = ajv.compile(JSON.parse(fs.readFileSync(path.join(here, 'schemas', 'claude_result.schema.json'), 'utf8'))); // khuôn đầu ra của AI
 function schemaErrors(table, doc) { // trả về chuỗi lỗi, hoặc null nếu hợp lệ; _id bắt buộc là ObjectId
   const v = validators[table];
   const errs = v(doc) ? [] : v.errors.map((e) => `${e.instancePath ? e.instancePath.slice(1) : 'dòng'} ${e.message}`);
@@ -298,17 +299,16 @@ async function processRepo(r, target, latestTag, aid) {
   git(r.dir, ['worktree', 'prune']);
   git(r.dir, ['worktree', 'add', '-B', branch, wt, `origin/${base}`]);
 
-  // nhờ Claude
+  // nhờ AI (claude hoặc agy)
   const prompt = fs.readFileSync(path.join(here, 'prompt.md'), 'utf8')
     .replaceAll('{{repo}}', r.name).replaceAll('{{current}}', current).replaceAll('{{target}}', target)
-    .replaceAll('{{resultSchema}}', JSON.stringify(JSON.parse(fs.readFileSync(path.join(here, 'schemas', 'claude_result.schema.json'), 'utf8')), null, 2)).replaceAll('{{sha}}', aidSha.slice(0, 7)).replaceAll('{{branch}}', branch).replaceAll('{{base}}', base).replaceAll('{{aidDir}}', aidWt);
+    .replaceAll('{{resultSchema}}', JSON.stringify(JSON.parse(fs.readFileSync(path.join(here, 'schemas', 'claude_result.schema.json'), 'utf8')), null, 2)).replaceAll('{{sha}}', aidSha.slice(0, 7)).replaceAll('{{branch}}', branch).replaceAll('{{base}}', base).replaceAll('{{aidDir}}', aidWt).replaceAll('{{coAuthor}}', commitTrailer(agent));
   const d = new Date();
   const runLog = path.join(logDir, `${ymd(d).replaceAll('-', '')}-${vnParts(d).hm.replace(':', '')}-${r.slug}-${target}.txt`);
   const startedAt = new Date();
-  const tools = 'Read,Edit,Write,Glob,Grep,Bash(node:*),Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(ls:*),Bash(cat:*)';
-  const c = spawnSync('claude', ['-p', '--model', claudeCfg.model, '--max-budget-usd', String(claudeCfg.maxBudgetUsd),
-    '--permission-mode', 'acceptEdits', '--allowedTools', tools, '--add-dir', aidWt],
-    { cwd: wt, input: prompt, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: process.env });
+  log(`${r.name}: gọi ${agent}`);
+  const call = agentCommand(agent, { prompt, addDir: aidWt, claude: claudeCfg });
+  const c = spawnSync(call.cmd, call.args, { cwd: wt, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...call.options });
   const out = mask(`${c.stdout ?? ''}${c.stderr ?? ''}${c.error ? '\n' + c.error.message : ''}`);
   fs.writeFileSync(runLog, out);
   const parsed = parseClaudeResult(out, validateResult); // { ok, data | error }
@@ -327,7 +327,7 @@ async function processRepo(r, target, latestTag, aid) {
   if (!checkOk) log(`${r.name}: fan-ai check thoát ${chk.status}: ${mask(`${chk.stdout ?? ''}${chk.stderr ?? ''}`).trim().slice(0, 400)}`);
   const dirty = leftover.length > 0 || !checkOk;
   const committed = Number(git(wt, ['rev-list', '--count', `origin/${base}..HEAD`])) > 0;
-  const rec = { kind: 'sync', repo: r.name, url: r.url, fromVersion: current, toVersion: target, branch, baseBranch: base, runLog, host: os.hostname() };
+  const rec = { kind: 'sync', agent, repo: r.name, url: r.url, fromVersion: current, toVersion: target, branch, baseBranch: base, runLog, host: os.hostname() };
   const timing = () => ({ startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationSec: Math.round((Date.now() - startedAt) / 1000) });
 
   if (parsed.ok && parsed.data.status === 'OK' && newVer === target && committed && !dirty) {
@@ -341,7 +341,7 @@ async function processRepo(r, target, latestTag, aid) {
     git(r.dir, ['worktree', 'remove', '--force', wt]); // nhánh vẫn còn trong repo
   } else {
     const detail = `version=${newVer} committed=${committed} dirty/check-fail=${dirty}`;
-    const note = parsed.ok ? `${parsed.data.summary} (${detail})` : `đầu ra Claude sai khuôn: ${parsed.error} (${detail})`;
+    const note = parsed.ok ? `${parsed.data.summary} (${detail})` : `đầu ra ${agent} sai khuôn: ${parsed.error} (${detail})`;
     const human = parsed.ok && parsed.data.status === 'NEEDS_HUMAN';
     const status = human ? 'NEEDS_HUMAN' : 'FAILED';
     log(`${r.name}: THẤT BẠI/CẦN NGƯỜI -> ${note} (worktree giữ ở ${wt}, log ${runLog})`);
@@ -351,8 +351,11 @@ async function processRepo(r, target, latestTag, aid) {
   saveState();
 }
 
-let aidSha = null;
+let aidSha = null, agent = null;
 try {
+  agent = agentName();
+  // thiếu lệnh thì dừng cả lượt, tránh mỗi repo tính một lần lỗi (tối đa 3)
+  if (!DRY) { const probe = spawnSync(agent, ['--version'], { encoding: 'utf8', timeout: 30_000 }); if (probe.error) throw new Error(`không chạy được lệnh '${agent}': ${probe.error.message}`); }
   const aidRepo = resolveRepo(cfg.aiDelivery);
   const aid = aidRepo.dir;
   updateRepo(aidRepo);

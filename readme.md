@@ -1,7 +1,7 @@
 # auto-sync — tự nâng fan-ai (AI-Delivery) cho các repo
 
 Mỗi 15 phút job quét version mới nhất của AI-Delivery (`package.json` trên nhánh cấu hình trong `cfg_ai_delivery`, không dựa vào tag). Repo nào đang cũ hơn thì nó:
-pull code mới nhất → tạo git worktree riêng → nhờ Claude chạy `fan-ai sync` → commit nhánh `chore/fan-ai-X.Y.Z`
+pull code mới nhất → tạo git worktree riêng → nhờ AI (Claude, hoặc `agy`) chạy `fan-ai sync` → commit nhánh `chore/fan-ai-X.Y.Z`
 → push → mở PR → bật auto-complete (tự merge khi qua policy) → ghi lịch sử vào Mongo.
 
 Code là một file Node, [sync.mjs](sync.mjs), chạy được trên **Linux, macOS và Windows**.
@@ -15,6 +15,7 @@ Chỉ chạy trên **một máy**: hai máy cùng chạy sẽ nâng trùng và �
 | Node ≥ 22 | `node -v` |
 | pnpm 12.16.1 | `corepack enable` (corepack tự dùng đúng bản trong `package.json`), hoặc `npm i -g pnpm@12.16.1` |
 | Claude Code (`claude`) | `claude --version`; phải đăng nhập được (xem mục 3) |
+| Antigravity CLI (`agy`) | chỉ khi dùng `GEMINI_API_KEY`, thay cho Claude Code (xem mục 3) |
 | PAT của ADO | để fetch / push / mở PR (xem mục 3). Máy Linux không cần credential manager |
 | Mongo (tuỳ chọn) | ghi lịch sử; không có thì chỉ ghi `history.jsonl` |
 
@@ -46,6 +47,8 @@ Biến đã có sẵn trong môi trường (vd `export ADO_PAT=…`, biến User
 | `ADO_PAT` | Có | PAT của ADO, scope **Code (Read & write)** + **Pull Request Threads (Read & write)**. Tạo ở ADO → User settings → Personal access tokens. Dùng cho `git fetch/clone/push` (qua header, không ghi vào remote URL) và REST API mở PR. Thiếu thì job vẫn nâng và commit local, không push |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Máy chưa đăng nhập Claude | chạy `claude setup-token` (cần gói Pro / Max) rồi dán token. Máy đã đăng nhập `claude` sẵn thì để trống |
 | `ANTHROPIC_API_KEY` | Không | thay cho token ở trên; tính tiền theo API và được ưu tiên hơn đăng nhập gói |
+| `AGY_MODEL` | Không | model cho `agy` (`agy models`); để trống dùng mặc định |
+| `GEMINI_API_KEY` | Không | key cho `agy`; chỉ dùng khi không có hai token Claude ở trên |
 | `AUTOSYNC_MONGO_URI` | Không | ví dụ `mongodb://localhost:27017`; không đặt thì bỏ qua Mongo |
 | `AUTOSYNC_MONGO_DB` / `AUTOSYNC_MONGO_COLLECTION` | Không | mặc định `auto_sync` / `sync_history` |
 
@@ -53,6 +56,30 @@ Token và PAT bị che thành `***` trong log. Nên `chmod 600 .env` trên Linux
 
 **Linux server (không có giao diện):** lấy token bằng `claude setup-token` trên máy có trình duyệt, rồi dán vào `.env` trên server.
 Đây là cách duy nhất cho máy chủ không đăng nhập được Claude.
+
+### Dùng `agy` thay cho Claude
+
+Không có biến chọn AI, job chọn theo token đang có:
+
+| Đang có | Dùng |
+|---|---|
+| `CLAUDE_CODE_OAUTH_TOKEN` hoặc `ANTHROPIC_API_KEY` | `claude` (kể cả khi có thêm `GEMINI_API_KEY`) |
+| chỉ `GEMINI_API_KEY` | `agy` |
+| không có gì | `claude` (máy đã đăng nhập sẵn) |
+
+Biến có sẵn trong môi trường cũng được tính. Máy đăng nhập Claude sẵn (không token) mà môi trường có `GEMINI_API_KEY` thì job sẽ dùng `agy`.
+
+1. Cài `agy` theo [hướng dẫn chính thức](https://antigravity.google/docs/install?tab=cli).
+2. Đặt `GEMINI_API_KEY` trong `.env`, và `modelProvider: "gemini"` trong `~/.gemini/antigravity-cli/settings.json`. Bỏ trống hai token Claude. Trên Linux / macOS chạy lại `./install-cron.sh`.
+3. Chạy thử `node sync.mjs --only <repo>` (chạy thật, sẽ push và mở PR nếu có `ADO_PAT`).
+
+Khác với Claude, cần biết trước:
+
+- **Mọi quyền được tự duyệt** (`--dangerously-skip-permissions`): `agy` chạy được lệnh bất kỳ bằng quyền của user chạy job. Lý do: chạy không người trực thì lệnh chưa được cho phép bị từ chối, và trên Windows quy tắc cho phép phải khớp đúng từng ký tự. Job không truyền `ADO_PAT`, URI Mongo và token Claude vào biến môi trường của `agy`, nhưng đây không phải sandbox (file `.env` vẫn đọc được trên đĩa).
+- **Không có trần chi phí** (Claude có 5 USD / repo), chỉ giới hạn 30 phút mỗi repo.
+- Commit không có dòng `Co-Authored-By`.
+
+Quay lại Claude: điền token Claude, hoặc xoá `GEMINI_API_KEY`.
 
 ## 4. Config (3 bảng trong Mongo)
 
@@ -101,7 +128,7 @@ node sync.mjs --show-config                # kiểm tra job đọc được
 ```
 
 Ý nghĩa các trường `cfg_pull_request`: `autoMerge: true` bật auto-complete (ADO tự merge khi PR qua hết policy, không bỏ qua policy), `false` chỉ mở PR cho người duyệt; `enabled: false` chỉ commit local, không push; `mergeStrategy` là một trong `squash`, `noFastForward`, `rebase`, `rebaseMerge`.
-Model Claude và ngân sách là cố định trong code (`sonnet`, 5 USD mỗi repo). Mongo URI và token nằm trong `.env`, vì cần có URI mới đọc được config.
+Khi dùng Claude, model và ngân sách là cố định trong code (`sonnet`, 5 USD mỗi repo); `agy` xem mục 3. Mongo URI và token nằm trong `.env`, vì cần có URI mới đọc được config.
 Ai ghi được vào 3 bảng này thì điều khiển được job (thêm repo, đổi nhánh gốc, bật auto-merge), nên hãy giới hạn quyền ghi.
 
 ## 5. Chạy thử trước khi bật lịch
@@ -138,14 +165,14 @@ Lượt chạy chồng nhau tự bị bỏ qua (file `.lock`, quá 3 giờ thì 
 
 | Muốn | Làm |
 |---|---|
-| Xem job đã làm gì | `logs/<ngày>.log`; chi tiết Claude từng repo ở `logs/<ngày>-<giờ>-<repo>-<ver>.txt` |
+| Xem job đã làm gì | `logs/<ngày>.log`; chi tiết AI chạy từng repo ở `logs/<ngày>-<giờ>-<repo>-<ver>.txt` |
 | Xem lịch sử | collection `auto_sync.sync_history`, hoặc `history.jsonl`. **Mỗi lượt quét ghi một bản ghi cho mỗi repo** (trừ `--dry-run`); các bản ghi cùng một lượt chung `runId` |
 | Ý nghĩa `status` | `UP_TO_DATE` đã mới nhất · `OK` / `FAILED` / `NEEDS_HUMAN` vừa nâng (`kind: "sync"`) · `PUBLISHED` đẩy nhánh cũ lên + mở PR · `WAITING_MERGE` có nhánh, chờ merge · `SKIPPED_NEEDS_HUMAN` / `SKIPPED_RETRY_LIMIT` · `ERROR` lỗi lượt quét |
 | Nạp lịch sử từ máy khác | chép `history.jsonl` sang, chạy `node sync.mjs --import-history <file>`; bản đã có thì bỏ qua |
 | Repo bị `NEEDS_HUMAN` / `FAILED` | đọc `state.json` và log; worktree giữ ở `.work/<repo>-<ver>`. Xử lý xong thì xoá khoá `<repo>@<ver>` trong `state.json` (và xoá nhánh `chore/fan-ai-<ver>` + worktree nếu muốn làm lại từ đầu). Mỗi repo, mỗi version thử tối đa 3 lần |
 | Job không đụng việc đang làm dở | luôn làm trong `.work/`; chỉ `pull --ff-only` vào thư mục chính khi đang đúng nhánh và cây sạch |
 | Hook dự án sửa file sau commit (vd `docs/ai/brief.md`) | job khôi phục file đó và bắt buộc `fan-ai check` thoát 0 mới coi là thành công |
-| Đổi prompt gửi Claude | sửa `prompt.md`, không cần cài lại lịch |
+| Đổi prompt gửi AI | sửa `prompt.md`, không cần cài lại lịch |
 | Nâng pnpm | sửa `packageManager` và `engines.pnpm` trong `package.json`, rồi `pnpm install` |
 
 ## 8. Lỗi thường gặp
