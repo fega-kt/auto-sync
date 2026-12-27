@@ -364,9 +364,12 @@ try {
   aidSha = aidRef;
 
   for (const item of cfg.repos) {
-    const r = resolveRepo(item);
-    if (ONLY && r.name !== ONLY) continue;
-    try { await processRepo(r, target, latestTag, aid); } catch (e) { log(`${r.name}: LỖI ${e.message}`); if (!DRY) await writeHistory({ kind: 'check', status: 'ERROR', repo: r.name, url: r.url, baseBranch: r.branch, toVersion: target, aiDeliveryTag: latestTag, note: mask(e.message) }); }
+    let name = item.url; // dùng tạm nếu url sai tới mức không đọc được tên
+    try { // clone cũng nằm trong try: một repo lỗi không được chặn các repo phía sau
+      name = parseAdoUrl(item.url).name;
+      if (ONLY && name !== ONLY) continue;
+      await processRepo(resolveRepo(item), target, latestTag, aid);
+    } catch (e) { log(`${name}: LỖI ${e.message}`); if (!DRY) await writeHistory({ kind: 'check', status: 'ERROR', repo: name, url: item.url, baseBranch: item.branch, toVersion: target, aiDeliveryTag: latestTag, note: mask(e.message) }); }
   }
 } catch (e) { log(`LỖI CHUNG: ${e.message}`); process.exitCode = 1; if (!DRY) await writeHistory({ kind: 'check', status: 'ERROR', repo: 'AI-Delivery', note: mask(e.message) }); }
 await closeHistory();
