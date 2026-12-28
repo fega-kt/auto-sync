@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Quét version AI-Delivery mới nhất; repo nào cũ hơn thì nhờ AI (claude hoặc agy, prompt.md) nâng lên.
 // Mỗi repo làm trong git worktree riêng -> không đụng thay đổi đang làm dở của người dùng.
-// Kết quả: nhánh chore/fan-ai-<ver> đã commit, push, mở PR, bật auto-complete (nếu có ADO_PAT), ghi lịch sử (Mongo + history.jsonl).
+// Kết quả: nhánh chore/<uuid>/fan-ai-<ver> đã commit, push, mở PR, bật auto-complete (nếu có ADO_PAT), ghi lịch sử (Mongo + history.jsonl).
 // Chạy được trên Windows và Linux/macOS.
 //
 //   node sync.mjs                 # chạy thật
 //   node sync.mjs --dry-run       # chỉ báo repo nào cần nâng
 //   node sync.mjs --only geleximco
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +19,7 @@ import { formatShortstat, renderPrDescription } from './lib/pr-description.mjs';
 import { vnParts } from './lib/time.mjs';
 import { parseAdoUrl } from './lib/ado-url.mjs';
 import { agentCommand, agentName, commitTrailer } from './lib/agent.mjs';
+import { blockingChanges, isWaitingMerge } from './lib/repo-status.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(here); // mỗi repo nằm ở <root>/<tên repo>
@@ -267,15 +269,21 @@ async function processRepo(r, target, latestTag, aid) {
   const note = (status, extra = {}) => DRY ? null : writeHistory({ kind: 'check', status, repo: r.name, url: r.url, baseBranch: base, fromVersion: current, toVersion: target, aiDeliveryTag: latestTag, ...extra });
   if (cmp(current, target) >= 0) { log(`${r.name}: ${current} đã mới nhất (origin/${base})`); await note('UP_TO_DATE'); return; }
 
-  const branch = `chore/fan-ai-${target}`;
+  const legacyBranch = `chore/fan-ai-${target}`; // tên cũ, chưa có uuid
   const key = `${r.name}@${target}`;
   const title = `chore(ai): fan-ai ${target}`;
-  const has = git(r.dir, ['branch', '-a', '--list', branch, `origin/${branch}`, `remotes/origin/${branch}`]).length > 0;
-  if (has) { // nhánh của chính job này, đã OK nhưng chưa có PR (vd chưa có PAT lúc đó) -> đẩy lên
+  // Tên có uuid để không trùng; state nhớ tên đã tạo, lượt thử lại dùng lại đúng tên đó
+  const known = state[key]?.branch ?? (state[key]?.status === 'OK' ? legacyBranch : null);
+  const has = !!known && git(r.dir, ['branch', '--list', known]).length > 0;
+  const remoteBranch = git(r.dir, ['branch', '-r', '--format=%(refname:lstrip=3)', '--list', `origin/${legacyBranch}`, `origin/chore/*/fan-ai-${target}`]).split(/\r?\n/)[0];
+  const hasRemoteBranch = !!remoteBranch;
+  const branch = (has ? known : remoteBranch) || known || `chore/${randomUUID()}/fan-ai-${target}`;
+  // nhánh của lượt hỏng thì đi tiếp xuống kiểm tra NEEDS_HUMAN / số lần thử
+  if (isWaitingMerge({ hasBranch: has, hasRemoteBranch, status: state[key]?.status })) { // đã OK nhưng chưa có PR (vd chưa có PAT lúc đó) -> đẩy lên
     const st = state[key];
     if (st?.status === 'OK' && !st.prId && prCfg.enabled && process.env.ADO_PAT && !DRY) {
       const pub = await publishBranch(r, branch, base, title, st.desc ?? `Nâng fan-ai ${current} → ${target} (tự động bởi auto-sync).\n\n${st.note}`);
-      if (pub.prId) { state[key] = { status: 'OK', at: st.at, note: st.note, desc: st.desc, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge }; saveState(); }
+      if (pub.prId) { state[key] = { status: 'OK', branch, at: st.at, note: st.note, desc: st.desc, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge }; saveState(); }
       await note('PUBLISHED', { branch, pushed: pub.pushed, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge, publishError: pub.error });
     } else { log(`${r.name}: ${current} -> ${target} đã có nhánh ${branch}, chờ merge`); await note('WAITING_MERGE', { branch, prId: st?.prId ?? null, prUrl: st?.prUrl ?? null }); }
     return;
@@ -314,6 +322,8 @@ async function processRepo(r, target, latestTag, aid) {
   const out = mask(`${c.stdout ?? ''}${c.stderr ?? ''}${c.error ? '\n' + c.error.message : ''}`);
   fs.writeFileSync(runLog, out);
   const parsed = parseClaudeResult(out, validateResult); // { ok, data | error }
+  // không có kết quả (hết hạn mức, lỗi đăng nhập, quá giờ...) -> đưa nguyên nhân ra log chính, khỏi phải mở runLog
+  if (!parsed.ok) log(`${r.name}: ${agent} thoát ${c.status}${c.signal ? ` (${c.signal})` : ''}, cuối đầu ra: ${out.trim().slice(-400) || '(trống)'}`);
 
   let newVer = null;
   try { newVer = JSON.parse(fs.readFileSync(path.join(wt, '.fan-ai', 'manifest.json'), 'utf8')).version; } catch { /* để null */ }
@@ -328,7 +338,7 @@ async function processRepo(r, target, latestTag, aid) {
   const chk = spawnSync('node', [path.join(aidWt, 'bin', 'fan-ai.mjs'), 'check'], { cwd: wt, encoding: 'utf8' });
   const checkOk = chk.status === 0;
   if (!checkOk) log(`${r.name}: fan-ai check thoát ${chk.status}: ${mask(`${chk.stdout ?? ''}${chk.stderr ?? ''}`).trim().slice(0, 400)}`);
-  const dirty = leftover.length > 0 || !checkOk;
+  const dirty = blockingChanges(leftover).length > 0 || !checkOk;
   const committed = Number(git(wt, ['rev-list', '--count', `origin/${base}..HEAD`])) > 0;
   const rec = { kind: 'sync', agent, repo: r.name, url: r.url, fromVersion: current, toVersion: target, branch, baseBranch: base, runLog, host: os.hostname() };
   const timing = () => ({ startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), durationSec: Math.round((Date.now() - startedAt) / 1000) });
@@ -340,7 +350,7 @@ async function processRepo(r, target, latestTag, aid) {
       summary: parsed.data.summary, todos: parsed.data.todos, autoMerge: prCfg.autoMerge, mergeStrategy: prCfg.mergeStrategy, host: os.hostname() });
     const pub = await publishBranch(r, branch, base, title, desc);
     await writeHistory({ ...rec, status: 'OK', commit: git(wt, ['rev-parse', 'HEAD']), pushed: pub.pushed, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge, publishError: pub.error, note: parsed.data.summary, todos: parsed.data.todos, ...timing() });
-    state[key] = { status: 'OK', at: new Date().toISOString(), note: parsed.data.summary, desc, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge };
+    state[key] = { status: 'OK', branch, at: new Date().toISOString(), note: parsed.data.summary, desc, prId: pub.prId, prUrl: pub.prUrl, autoMerge: pub.autoMerge };
     git(r.dir, ['worktree', 'remove', '--force', wt]); // nhánh vẫn còn trong repo
   } else {
     const detail = `version=${newVer} committed=${committed} dirty/check-fail=${dirty}`;
@@ -349,7 +359,7 @@ async function processRepo(r, target, latestTag, aid) {
     const status = human ? 'NEEDS_HUMAN' : 'FAILED';
     log(`${r.name}: THẤT BẠI/CẦN NGƯỜI -> ${note} (worktree giữ ở ${wt}, log ${runLog})`);
     await writeHistory({ ...rec, status, commit: null, pushed: false, note, worktree: wt, ...timing() });
-    state[key] = { status, tries: (state[key]?.tries ?? 0) + 1, at: new Date().toISOString(), note };
+    state[key] = { status, branch, tries: (state[key]?.tries ?? 0) + 1, at: new Date().toISOString(), note };
   }
   saveState();
 }
