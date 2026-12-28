@@ -27,6 +27,8 @@ const ONLY = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 
 // ---------- cấu hình ----------
 if (fs.existsSync(path.join(here, '.env'))) process.loadEnvFile(path.join(here, '.env')); // biến có sẵn được ưu tiên
+// Một số repo commit cả __pycache__/*.pyc: chạy Python trong worktree sẽ ghi đè làm cây bẩn -> cấm mọi tiến trình con ghi .pyc
+process.env.PYTHONDONTWRITEBYTECODE = '1';
 let cfg, prCfg, claudeCfg; // gán trong applyConfig(): đọc từ 3 bảng cfg_* trong Mongo
 const workRoot = path.join(here, '.work');
 const logDir = path.join(here, 'logs');
@@ -319,8 +321,9 @@ async function processRepo(r, target, latestTag, aid) {
   let leftover = git(wt, ['status', '--porcelain']);
   if (leftover) {
     log(`${r.name}: sau commit còn thay đổi chưa commit, khôi phục: ${leftover.split(/\r?\n/).map((l) => l.trim()).join(' | ')}`);
-    git(wt, ['checkout', '--', '.'], { allowFail: true });
+    try { git(wt, ['checkout', '--', '.']); } catch (e) { log(`${r.name}: khôi phục lỗi: ${e.message}`); }
     leftover = git(wt, ['status', '--porcelain']);
+    if (leftover) log(`${r.name}: khôi phục xong vẫn còn: ${leftover.split(/\r?\n/).map((l) => l.trim()).join(' | ')}`);
   }
   const chk = spawnSync('node', [path.join(aidWt, 'bin', 'fan-ai.mjs'), 'check'], { cwd: wt, encoding: 'utf8' });
   const checkOk = chk.status === 0;
